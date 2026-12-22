@@ -1,0 +1,33 @@
+services:
+  sandbox-image:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.sandbox
+    image: pr-workbench-sandbox:latest
+    profiles: ["sandbox-build"]
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    profiles: ["infra"]
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.backend
+    ports:
+      - "8000:8000"
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      SANDBOX_MODE: ${SANDBOX_MODE:-mock}
+      DATABASE_PATH: /app/data/workbench.db
+      CHECKPOINT_DB_PATH: /app/data/checkpoints.db
+      WORKSPACE_ROOT: /workspace
+    volumes:
+      - ./evals:/workspace/evals:ro
+      - backend_data:/app/data
+    profiles: ["full"]
+
+volumes:
+  backend_data:

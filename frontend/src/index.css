@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --wb-canvas: #0e0e10;
+  --wb-surface: #141417;
+  --wb-drawer: #17171b;
+  --wb-elevated: #1e1e23;
+  --wb-code: #101013;
+  --wb-hairline: rgba(255, 255, 255, 0.07);
+  --wb-hairline-strong: rgba(255, 255, 255, 0.14);
+  --wb-text: #ececef;
+  --wb-text-muted: #9898a3;
+  --wb-text-subtle: #686872;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background-color: var(--wb-canvas);
+  color: var(--wb-text);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "tnum";
+}
+
+/* Subtle dark scrollbars matching the obsidian surfaces */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.node-running {
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-running {
+    animation: none;
+  }
+  .drawer-transition {
+    transition: none !important;
+  }
+}
+
+/* Native modal dialog containment & light backdrop (modern-web-guidance) */
+dialog.wb-dialog {
+  margin: auto;
+  padding: 0;
+  color: var(--wb-text);
+  background: transparent;
+  border: none;
+  max-width: min(500px, calc(100vw - 2rem));
+  width: 100%;
+}
+
+dialog.wb-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.wb-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.62);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Post-interaction validation styling (never raw :invalid) */
+.wb-input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: rgba(251, 113, 133, 0.7);
+}
+
+.wb-input:is(:user-invalid, .user-invalid-fallback) + .wb-field-error {
+  display: block;
+}
+
+.wb-field-error {
+  display: none;
+}
