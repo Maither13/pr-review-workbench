@@ -29,7 +29,7 @@ pr-review-workbench/
 │   ├── prompts/            # planner / reviewer / fixer 提示词模板
 │   ├── tests/              # 单元测试、安全边界、LLM 设置与状态机集成测试
 │   └── Dockerfile.sandbox  # 非 root、预装 git + pytest 的离线沙箱镜像
-├── frontend/               # React 19 + Vite + Tailwind v4 + Zustand 工作台
+├── frontend/               # React 19 + Vite + Tailwind v4 + Zustand + Tauri v2 桌面端
 └── evals/                  # 离线评测目录与微型演示靶场（demo_repo）
 ```
 
@@ -79,6 +79,18 @@ pnpm dev
 - `AUTO_APPLY_ON_APPROVE=true`（批准后自动将补丁写回目标仓库）
 - 独立启动只读 MCP Git/文件工具服务：`py -3.13 -m app.mcp_tools.git_server --root ..`
 
+### 4. Tauri v2 桌面端（可选）
+
+需已安装 Rust（`rustc` / `cargo`）与 Visual Studio C++ 生成工具；前端已内置 `@tauri-apps/cli`：
+
+```powershell
+cd frontend
+pnpm tauri dev                 # 开发模式（自动联动 Vite 5173）
+pnpm tauri build --no-bundle   # 编译独立 Windows .exe（不下载 NSIS 安装器）
+```
+
+说明：打包后的 Tauri 窗口默认直连 `http://127.0.0.1:8000`（可通过 `VITE_API_BASE` 覆盖），后端默认 CORS 已放行 `tauri.localhost` 与 `tauri://localhost`。若 Windows 项目目录带 `Low Mandatory Level` 标签导致 `libc` 构建脚本报 `0xC0000142`，请先设置 `$env:CARGO_TARGET_DIR` 指向普通目录（如 `E:\download\software\tauri-target`）再编译。
+
 ## 验证
 
 ```powershell
@@ -91,4 +103,4 @@ cd frontend
 npx tsc -b && npx vite build
 ```
 
-当前仓库已通过后端 `mock` / `local` / 设置接口测试（`30 passed, 2 skipped`）与前端构建及实时后端 `mock` 模式端到端联调；真实外部 LLM Key 与 Docker 镜像运行需在本地配置后验证。
+当前仓库已通过后端全量单测（`30 passed, 2 skipped`）、Docker 真容器沙箱测试（`pr-workbench-sandbox:latest`，`8 passed, 1 skipped`，仅 Redis 测试未启 Redis 跳过）、前端构建及实时后端 `mock` 模式端到端联调，并完成 Tauri v2 release `.exe` 编译（`8.32 MB`）。真实外部 LLM Key 审查与 Redis 缓存需在本地按需启动验证。

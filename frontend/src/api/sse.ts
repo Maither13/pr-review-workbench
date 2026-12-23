@@ -1,3 +1,5 @@
+import { API_BASE } from "./client";
+
 export interface SSECallbacks {
   /** Fired on every (re)connection. Server replays full history, so consumers should reset stream-derived state. */
   onOpen?: () => void;
@@ -9,7 +11,7 @@ export interface SSECallbacks {
 }
 
 export function subscribeRunStream(threadId: string, callbacks: SSECallbacks): () => void {
-  const source = new EventSource(`/api/v1/runs/${encodeURIComponent(threadId)}/stream`);
+  const source = new EventSource(`${API_BASE}/api/v1/runs/${encodeURIComponent(threadId)}/stream`);
 
   const safeParse = (raw: string): Record<string, unknown> => {
     try {

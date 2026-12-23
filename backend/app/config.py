@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     mock_step_delay_seconds: float = 0.25
 
     # CORS
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://tauri.localhost,https://tauri.localhost,tauri://localhost"
 
     @property
     def cors_origin_list(self) -> list[str]:

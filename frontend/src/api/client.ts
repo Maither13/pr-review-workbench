@@ -17,7 +17,18 @@ import type {
   RunSummary,
 } from "./types";
 
-const API_BASE = "";
+/** Use Vite proxy in web dev; point straight at local FastAPI inside bundled Tauri windows. */
+export const API_BASE = (() => {
+  const override = (import.meta.env.VITE_API_BASE as string | undefined)?.trim();
+  if (override) return override.replace(/\/+$/, "");
+  if (typeof window !== "undefined") {
+    const { protocol, hostname } = window.location;
+    if (protocol === "tauri:" || hostname === "tauri.localhost") {
+      return "http://127.0.0.1:8000";
+    }
+  }
+  return "";
+})();
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
