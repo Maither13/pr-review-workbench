@@ -1,21 +1,137 @@
+<div align="center">
+
 # PR Review Workbench
 
-基于 **LangGraph 状态机**、**FastAPI + SSE**、**Docker / 本地隔离沙箱** 与 **MCP 只读工具协议** 的多 Agent 自动化 PR 审查与单测自愈工作台。
+**多 Agent 自动化 PR 审查、隔离沙箱自愈与人工审批工作台**
 
-## 核心特性
+LangGraph 状态机 · FastAPI + SSE · Docker 零信任沙箱 · MCP 只读工具 · React 19 & Tauri v2 桌面端
 
-- **5 节点可恢复状态机**：`diff_planner` → `code_reviewer` → `sandbox_runner` ⇄ `self_healing_fixer` → `hitl_gate`，基于 LangGraph `AsyncSqliteSaver` 持久化检查点，支持 `interrupt()` 挂起恢复与任意快照分支重跑（`@replay`）。
-- **三重熔断与并发控制**：内置 Token 预算、最大修复轮数与并发审查上限控制；支持触发熔断后降级交由人工接管。
-- **隔离沙箱与安全校验**：支持 `mock`、`local`（临时副本真跑 `pytest`）与 `docker`（无公网、只读根文件系统、受限 CPU/内存/PID）三种执行模式；内建禁止篡改测试文件、路径白名单防穿越及 4,000 字符头尾日志裁剪归档。
-- **自定义模型与 API 密钥热切换**：内置 OpenAI 兼容客户端（DeepSeek / OpenAI / 通义千问 / Ollama 等），可在前端设置弹窗中配置并测试连接、原子热切换运行中的 `LLMClient`；接口仅回传脱敏尾号（如 `sk-****9876`），本地配置保存在已忽略的 `backend/data/llm_settings.json`。
-- **极简抽屉式工作台 UI**：React 19 + Vite + Tailwind CSS v4 打造的暗色分层工作台，包含可折叠左侧任务/文件栏、居中启动页、5 步进度条、代码 Diff/源码行内问题标注/终端/测试记录视图，以及默认收起、审批时自动滑出的右侧抽屉（审批 / 垂直时间线 / 快照）。
+<p>
+  <img alt="Python 3.13" src="https://img.shields.io/badge/Python-3.13-18181b?style=flat-square&logo=python&logoColor=e4e4e7" />
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-SSE-18181b?style=flat-square&logo=fastapi&logoColor=34d399" />
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-Checkpointer-18181b?style=flat-square" />
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-18181b?style=flat-square&logo=react&logoColor=e4e4e7" />
+  <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-18181b?style=flat-square&logo=tauri&logoColor=fbbf24" />
+  <img alt="Docker Sandbox" src="https://img.shields.io/badge/Sandbox-Docker-18181b?style=flat-square&logo=docker&logoColor=e4e4e7" />
+  <img alt="Pytest" src="https://img.shields.io/badge/Tests-30%20passed-064e3b?style=flat-square" />
+</p>
 
-## 目录结构
+[界面预览](#界面预览) · [架构流程](#架构流程) · [核心工程实现](#核心工程实现) · [快速开始](#快速开始) · [验证状态](#验证状态)
+
+<br />
+
+<img src="docs/screenshots/workbench-approval.png" alt="PR Review Workbench 主界面与自动滑出的审批抽屉" width="100%" />
+
+</div>
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/workbench-source.png" alt="收起抽屉后的全宽源码视图与风险标注" width="100%" />
+      <p align="center"><sub><b>全宽源码视图</b> · 抽屉收起后展开代码视野，行内标注按风险等级着色，顶部保留待审批提醒条</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/workbench-timeline.png" alt="右侧抽屉中的垂直过程时间线" width="100%" />
+      <p align="center"><sub><b>过程时间线</b> · 抽屉内串联 SSE 实时节点状态、单测耗时与修复轮次</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <img src="docs/screenshots/workbench-settings.png" alt="模型与 API 密钥热切换设置弹窗" width="76%" />
+      <p align="center"><sub><b>模型与 API 密钥热切换</b> · 原生 <code>&lt;dialog&gt;</code> 弹窗，预设 DeepSeek / OpenAI / 通义千问 / Ollama，支持测试连接且仅回传脱敏尾号</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 架构流程
+
+后端基于 LangGraph 编排 5 节点可恢复状态机，状态经 `AsyncSqliteSaver` 持久化为检查点；执行过程中通过 FastAPI SSE 向前端（Web / Tauri v2 桌面端）实时推送节点状态、沙箱日志与人工审批中断。
+
+```mermaid
+flowchart LR
+  subgraph Workflow["LangGraph 5 节点状态机（SQLite Checkpointer）"]
+    direction LR
+    P["diff_planner<br/>Diff + AST 解析"] --> R["code_reviewer<br/>并发审查"]
+    R --> S["sandbox_runner<br/>隔离跑 pytest"]
+    S -- "失败且未超限" --> F["self_healing_fixer<br/>生成最小补丁"]
+    F -- "应用补丁重测" --> S
+    S -- "通过 / 触发熔断" --> H["hitl_gate<br/>interrupt() 人工审批"]
+    H -- "打回重修" --> F
+  end
+
+  MCP["只读 MCP Server<br/>路径白名单防穿越"] -.-> P
+  MCP -.-> R
+  H -- "SSE / REST" --> UI["React 19 + Tailwind v4<br/>Tauri v2 抽屉式工作台"]
+  UI -- "approve / revise / reject" --> H
+```
+
+---
+
+## 核心工程实现
+
+| 模块 | 实现要点 |
+| :--- | :--- |
+| **可恢复状态机与时间旅行** | `AsyncSqliteSaver` 持久化检查点，支持 `interrupt()` 挂起唤醒、打回重修及从任意历史快照创建 `@replay` 分支任务 |
+| **三重熔断与并发控制** | 内置 Token 预算、最大修复轮数与并发审查上限控制；触发熔断后自动降级交由人工接管 |
+| **零信任隔离沙箱** | 支持 `mock`、`local`（临时副本真跑 `pytest`）与 `docker`（无公网、只读根文件系统、受限 CPU/内存/PID）三种模式 |
+| **安全边界与日志归档** | 内建禁止篡改测试文件校验、MCP 路径白名单防穿越，以及 4,000 字符头尾日志裁剪与全量归档查询 |
+| **LLM 热切换与脱敏存储** | 内置 OpenAI 兼容客户端，运行时原子替换 `DynamicLLMClient` 无需重启；接口仅返回 `sk-****9876` 脱敏尾号，配置写入已忽略的 `backend/data/llm_settings.json` |
+| **极简抽屉式桌面工作台** | 分层暗色 UI、可折叠左侧栏、居中启动页、5 步进度条与默认收起的右侧抽屉（审批 / 时间线 / 快照）；已编译 Tauri v2 独立 `.exe`（`8.32 MB`） |
+
+---
+
+## 快速开始
+
+### 仅体验前端（无需后端与 API Key）
+
+```powershell
+cd frontend
+pnpm install
+pnpm dev
+```
+
+打开 `http://127.0.0.1:5173`，未检测到后端时会自动切至**演示数据**模式，可在浏览器内体验完整 5 节点流转与审批。
+
+### 完整前后端联调（默认 `mock` 模式，无需 Key 与 Docker）
+
+```powershell
+# 终端 1：启动 FastAPI 后端
+cd backend
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+uvicorn app.main:app --reload --port 8000
+
+# 终端 2：启动前端（Vite 已代理 /api 与 /health 到 127.0.0.1:8000）
+cd frontend
+pnpm dev
+```
+
+> 若使用预装的隔离依赖目录 `backend\.pylibs`，可设置 `$env:PYTHONPATH="$PWD\.pylibs;$PWD\.pylibs\win32;$PWD\.pylibs\win32\lib;$PWD\.pylibs\Pythonwin;$PWD"` 后执行 `py -3.13 -m uvicorn app.main:app --reload --port 8000`。  
+> 接口文档见 [API_CONTRACT.md](API_CONTRACT.md) 与 `http://127.0.0.1:8000/docs`。
+
+### 接入真实大模型 / Docker 沙箱 / Tauri 桌面端
+
+- **真实大模型（推荐热切换）**：点击前端顶栏右上角齿轮图标 → 选择「真实模型（兼容 OpenAI）」→ 选预设或填 `Base URL` / `模型名称` / `API Key` →「测试连接」并保存（本地回环地址如 Ollama 可留空 Key）。
+- **环境变量方式**：复制 `.env.example` 为 `backend/.env`，配置 `LLM_PROVIDER=openai_compatible`、`SANDBOX_MODE=local|docker`、`REDIS_URL`、`AUTO_APPLY_ON_APPROVE=true`。
+- **Docker 沙箱镜像**：`docker build -f backend/Dockerfile.sandbox -t pr-workbench-sandbox:latest backend`
+- **Tauri v2 桌面端**：在 `frontend/` 下执行 `pnpm tauri dev` 或 `pnpm tauri build --no-bundle`（若 Windows 目录带 `Low Mandatory Level` 标签导致 `libc` 编译脚本报 `0xC0000142`，请先设置 `$env:CARGO_TARGET_DIR` 指向普通目录）。
+- **独立启动只读 MCP 服务**：`py -3.13 -m app.mcp_tools.git_server --root ..`
+
+<details>
+<summary><b>展开查看目录结构</b></summary>
 
 ```text
 pr-review-workbench/
 ├── API_CONTRACT.md         # 前后端通信契约（REST + SSE + LLM 设置）
 ├── docker-compose.yml      # 后端、Redis 与沙箱镜像构建声明
+├── docs/screenshots/       # README 展示截图
 ├── backend/                # FastAPI + LangGraph + SQLite/Checkpointer + Sandbox + MCP
 │   ├── app/
 │   │   ├── api/            # REST、SSE 流与运行时 LLM 设置端点
@@ -29,78 +145,22 @@ pr-review-workbench/
 │   ├── prompts/            # planner / reviewer / fixer 提示词模板
 │   ├── tests/              # 单元测试、安全边界、LLM 设置与状态机集成测试
 │   └── Dockerfile.sandbox  # 非 root、预装 git + pytest 的离线沙箱镜像
-├── frontend/               # React 19 + Vite + Tailwind v4 + Zustand + Tauri v2 桌面端
+├── frontend/               # React 19 + Vite + Tailwind v4 + Zustand + Tauri v2
 └── evals/                  # 离线评测目录与微型演示靶场（demo_repo）
 ```
 
-## 本地快速启动
+</details>
 
-### 1. 后端（默认 `mock` 模式，无需 API Key 与 Docker）
+---
 
-```powershell
-cd backend
-py -3.13 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-uvicorn app.main:app --reload --port 8000
-```
+## 验证状态
 
-若使用预装隔离依赖目录 `backend\.pylibs` 直接启动：
+| 检查项 | 命令 | 结果 |
+| :--- | :--- | :--- |
+| 后端全量单测 | `py -3.13 -m pytest -q` | `30 passed, 2 skipped` |
+| Docker 真容器沙箱 | `py -3.13 -m pytest -v tests/test_sandbox_runners.py tests/test_real_infra_and_apply.py` | `8 passed, 1 skipped`（含真容器端到端通过） |
+| 前端类型检查与构建 | `npx tsc -b && npx vite build` | 通过 |
+| Tauri v2 release 编译 | `pnpm tauri build --no-bundle` | 通过（`8.32 MB` 独立 `.exe`） |
+| 实时后端联调 | `mock` 引擎 + SSE + 审批挂起/恢复 | 通过 |
 
-```powershell
-cd backend
-$env:PYTHONPATH="$PWD\.pylibs;$PWD\.pylibs\win32;$PWD\.pylibs\win32\lib;$PWD\.pylibs\Pythonwin;$PWD"
-py -3.13 -m uvicorn app.main:app --reload --port 8000
-```
-
-- 健康检查：`GET http://127.0.0.1:8000/health`
-- OpenAPI 文档：`http://127.0.0.1:8000/docs`
-
-### 2. 前端工作台
-
-```powershell
-cd frontend
-pnpm install
-pnpm dev
-```
-
-访问 `http://127.0.0.1:5173`，顶栏支持切换：
-- **实时后端**：直连本地 FastAPI（Vite 代理 `/api` 与 `/health` 到 `127.0.0.1:8000`），实时消费 SSE 并执行 LangGraph `interrupt()` 审批唤醒。
-- **演示数据**：无需后端，直接在浏览器内完整演示 5 节点流转、单测失败修复回环与人工审批。
-
-### 3. 配置真实大模型 / 沙箱
-
-**方式一（推荐，运行时热切换）：** 点击前端顶栏右上角设置（齿轮）图标，选择「真实模型（兼容 OpenAI）」，选择预设（DeepSeek / OpenAI / 通义千问 / Ollama 本地）或填入自定义 `Base URL`、`模型名称`、`API Key`，点击「测试连接」并保存即可生效（本地回环地址可留空 Key）。
-
-**方式二（环境变量）：** 复制 `.env.example` 为 `backend/.env` 并按需修改：
-- `LLM_PROVIDER=openai_compatible`（配合 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`）
-- `SANDBOX_MODE=local`（临时隔离副本真跑 `pytest`）或 `docker`（先构建镜像：`docker build -f backend/Dockerfile.sandbox -t pr-workbench-sandbox:latest backend`）
-- `REDIS_URL=redis://127.0.0.1:6379/0`（留空则使用进程内 TTL 缓存）
-- `AUTO_APPLY_ON_APPROVE=true`（批准后自动将补丁写回目标仓库）
-- 独立启动只读 MCP Git/文件工具服务：`py -3.13 -m app.mcp_tools.git_server --root ..`
-
-### 4. Tauri v2 桌面端（可选）
-
-需已安装 Rust（`rustc` / `cargo`）与 Visual Studio C++ 生成工具；前端已内置 `@tauri-apps/cli`：
-
-```powershell
-cd frontend
-pnpm tauri dev                 # 开发模式（自动联动 Vite 5173）
-pnpm tauri build --no-bundle   # 编译独立 Windows .exe（不下载 NSIS 安装器）
-```
-
-说明：打包后的 Tauri 窗口默认直连 `http://127.0.0.1:8000`（可通过 `VITE_API_BASE` 覆盖），后端默认 CORS 已放行 `tauri.localhost` 与 `tauri://localhost`。若 Windows 项目目录带 `Low Mandatory Level` 标签导致 `libc` 构建脚本报 `0xC0000142`，请先设置 `$env:CARGO_TARGET_DIR` 指向普通目录（如 `E:\download\software\tauri-target`）再编译。
-
-## 验证
-
-```powershell
-# 后端自动化测试
-cd backend
-py -3.13 -m pytest -q
-
-# 前端类型检查与生产构建
-cd frontend
-npx tsc -b && npx vite build
-```
-
-当前仓库已通过后端全量单测（`30 passed, 2 skipped`）、Docker 真容器沙箱测试（`pr-workbench-sandbox:latest`，`8 passed, 1 skipped`，仅 Redis 测试未启 Redis 跳过）、前端构建及实时后端 `mock` 模式端到端联调，并完成 Tauri v2 release `.exe` 编译（`8.32 MB`）。真实外部 LLM Key 审查与 Redis 缓存需在本地按需启动验证。
+<sub>注：真实外部 LLM API Key 审查与 Redis 缓存测试（上述 skipped 项）需在本地配置对应服务后运行验证。</sub>
