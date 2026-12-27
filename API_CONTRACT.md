@@ -569,3 +569,26 @@ data: {"status": "completed", "final_report": "补丁已获人工批准（apr_8e
 使用表单传入或已保存的密钥向 `{base_url}/chat/completions` 发送极小请求（`max_tokens: 1`）测试连通性。
 
 响应字段：`ok: bool`、`latency_ms: int`、`model: string`、`message: string`（错误信息不会回显 API Key）。
+
+
+### 6.4 `GET /api/v1/settings/sandbox`
+
+返回当前生效的沙箱配置、本机 Docker 在线状态及内置 Linux 发行版预设（`debian` / `alpine` / `ubuntu`）在本地的构建状态。
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `mode` | `"mock" \| "local" \| "docker"` | 当前执行模式 |
+| `preset` | `"debian" \| "alpine" \| "ubuntu" \| "custom"` | 当前选中预设 |
+| `image` | `string` | 生效的镜像标签 |
+| `custom_image` | `string` | 自定义镜像标签（非 `custom` 为空串） |
+| `docker_available` | `bool` | 本机 Docker 引擎是否在线 |
+| `docker_version` | `string \| null` | Docker 版本号 |
+| `docker_error` | `string \| null` | Docker 不可用时的提示文本 |
+| `presets` | `SandboxPresetInfo[]` | 内置预设列表（含 `installed`、`dockerfile` 与 `build_cmd`） |
+| `source` | `"env" \| "saved"` | 配置来源 |
+
+### 6.5 `PUT /api/v1/settings/sandbox`
+
+校验并热切换运行中的 `SandboxRunner`（原子持久化至 `database_path` 同级目录下的 `sandbox_settings.json`，已被 `.gitignore` 忽略；`/health` 同步反映最新 `sandbox_mode` 与 `sandbox_image`）。
+
+请求字段：`mode`、`preset`、`custom_image`（仅 `preset="custom"` 时使用，校验标准 Docker 标签格式）。当 `mode="docker"` 且 Docker 离线或目标镜像未在本地构建时，返回 `400` 及具体引导提示。

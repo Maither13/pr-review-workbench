@@ -15,6 +15,8 @@ import type {
   RunDetail,
   RunDiffResponse,
   RunSummary,
+  SandboxSettingsResponse,
+  SandboxSettingsUpdateRequest,
 } from "./types";
 
 /** Use Vite proxy in web dev; point straight at local FastAPI inside bundled Tauri windows. */
@@ -105,6 +107,14 @@ export const apiClient = {
   testLLMSettings: (payload: LLMTestRequest) =>
     requestJson<LLMTestResponse>("/api/v1/settings/llm/test", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getSandboxSettings: () => requestJson<SandboxSettingsResponse>("/api/v1/settings/sandbox"),
+
+  updateSandboxSettings: (payload: SandboxSettingsUpdateRequest) =>
+    requestJson<SandboxSettingsResponse>("/api/v1/settings/sandbox", {
+      method: "PUT",
       body: JSON.stringify(payload),
     }),
 };

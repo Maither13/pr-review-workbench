@@ -13,7 +13,7 @@ LangGraph 状态机 · FastAPI + SSE · Docker 零信任沙箱 · MCP 只读工�
   <img alt="React 19" src="https://img.shields.io/badge/React-19-18181b?style=flat-square&logo=react&logoColor=e4e4e7" />
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-18181b?style=flat-square&logo=tauri&logoColor=fbbf24" />
   <img alt="Docker Sandbox" src="https://img.shields.io/badge/Sandbox-Docker-18181b?style=flat-square&logo=docker&logoColor=e4e4e7" />
-  <img alt="Pytest" src="https://img.shields.io/badge/Tests-30%20passed-064e3b?style=flat-square" />
+  <img alt="Pytest" src="https://img.shields.io/badge/Tests-33%20passed-064e3b?style=flat-square" />
 </p>
 
 [界面预览](#界面预览) · [架构流程](#架构流程) · [核心工程实现](#核心工程实现) · [快速开始](#快速开始) · [验证状态](#验证状态)
@@ -81,7 +81,7 @@ flowchart LR
 | **三重熔断与并发控制** | 内置 Token 预算、最大修复轮数与并发审查上限控制；触发熔断后自动降级交由人工接管 |
 | **零信任隔离沙箱** | 支持 `mock`、`local`（临时副本真跑 `pytest`）与 `docker`（无公网、只读根文件系统、受限 CPU/内存/PID）三种模式 |
 | **安全边界与日志归档** | 内建禁止篡改测试文件校验、MCP 路径白名单防穿越，以及 4,000 字符头尾日志裁剪与全量归档查询 |
-| **LLM 热切换与脱敏存储** | 内置 OpenAI 兼容客户端，运行时原子替换 `DynamicLLMClient` 无需重启；接口仅返回 `sk-****9876` 脱敏尾号，配置写入已忽略的 `backend/data/llm_settings.json` |
+| **LLM 与沙箱热切换** | OpenAI 兼容客户端（脱敏尾号、原子写入 `backend/data/llm_settings.json`）与沙箱模式 / Linux 发行版预设（Debian Slim / Alpine / Ubuntu 24.04 / 自定义本地镜像）均支持免重启热切换 |
 | **极简抽屉式桌面工作台** | 分层暗色 UI、可折叠左侧栏、居中启动页、5 步进度条与默认收起的右侧抽屉（审批 / 时间线 / 快照）；已编译 Tauri v2 独立 `.exe`（`8.32 MB`） |
 
 ---
@@ -157,10 +157,11 @@ pr-review-workbench/
 
 | 检查项 | 命令 | 结果 |
 | :--- | :--- | :--- |
-| 后端全量单测 | `py -3.13 -m pytest -q` | `30 passed, 2 skipped` |
+| 后端全量单测 | `py -3.13 -m pytest -q` | `33 passed, 2 skipped` |
+| 真实 DeepSeek + `local` 沙箱 | `deepseek-chat` + 临时副本真跑 `git apply` / `pytest` | 通过（`1` 轮修复，`3 passed`） |
 | Docker 真容器沙箱 | `py -3.13 -m pytest -v tests/test_sandbox_runners.py tests/test_real_infra_and_apply.py` | `8 passed, 1 skipped`（含真容器端到端通过） |
 | 前端类型检查与构建 | `npx tsc -b && npx vite build` | 通过 |
 | Tauri v2 release 编译 | `pnpm tauri build --no-bundle` | 通过（`8.32 MB` 独立 `.exe`） |
 | 实时后端联调 | `mock` 引擎 + SSE + 审批挂起/恢复 | 通过 |
 
-<sub>注：真实外部 LLM API Key 审查与 Redis 缓存测试（上述 skipped 项）需在本地配置对应服务后运行验证。</sub>
+<sub>注：Redis 缓存测试（上述 skipped 项）及 Alpine / Ubuntu 预设镜像的 `docker build` 需在本地按需启动/构建验证。</sub>

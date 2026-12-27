@@ -103,8 +103,8 @@ export function TopBar() {
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          aria-label="模型与 API 密钥设置"
-          title={`模型与 API 密钥设置${backendInfo ? ` · ${backendInfo}` : ""}`}
+          aria-label="工作台设置（模型与沙箱）"
+          title={`工作台设置${backendInfo ? ` · ${backendInfo}` : ""}`}
           className="rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
         >
           <Settings className="h-3.5 w-3.5" />

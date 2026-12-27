@@ -43,11 +43,13 @@ def create_app(
     @app.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
         cfg = resolved_container.llm_settings.config
+        sb = resolved_container.sandbox_settings.config
         return {
             "status": "ok",
             "llm_provider": cfg.provider,
             "llm_model": cfg.model,
-            "sandbox_mode": resolved_settings.sandbox_mode,
+            "sandbox_mode": sb.mode,
+            "sandbox_image": sb.image,
         }
 
     app.include_router(runs_router)

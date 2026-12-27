@@ -200,3 +200,36 @@ class LLMTestResponse(BaseModel):
     latency_ms: int
     model: str
     message: str
+
+
+SandboxModeType = Literal["mock", "local", "docker"]
+SandboxPresetId = Literal["debian", "alpine", "ubuntu", "custom"]
+
+
+class SandboxPresetInfo(BaseModel):
+    id: Literal["debian", "alpine", "ubuntu"]
+    label: str
+    base_image: str
+    image_tag: str
+    dockerfile: str
+    build_cmd: str
+    description: str
+    installed: bool = False
+
+
+class SandboxSettingsResponse(BaseModel):
+    mode: SandboxModeType
+    preset: SandboxPresetId
+    image: str
+    custom_image: str = ""
+    docker_available: bool = False
+    docker_version: str | None = None
+    docker_error: str | None = None
+    presets: list[SandboxPresetInfo] = Field(default_factory=list)
+    source: Literal["env", "saved"] = "env"
+
+
+class SandboxSettingsUpdateRequest(BaseModel):
+    mode: SandboxModeType
+    preset: SandboxPresetId = "debian"
+    custom_image: str = Field(default="", max_length=200)

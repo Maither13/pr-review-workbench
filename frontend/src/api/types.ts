@@ -168,6 +168,7 @@ export interface HealthResponse {
   llm_provider: string;
   llm_model?: string;
   sandbox_mode: string;
+  sandbox_image?: string;
 }
 
 export type LLMProviderType = "mock" | "openai_compatible";
@@ -200,6 +201,38 @@ export interface LLMTestResponse {
   latency_ms: number;
   model: string;
   message: string;
+}
+
+export type SandboxModeType = "mock" | "local" | "docker";
+export type SandboxPresetId = "debian" | "alpine" | "ubuntu" | "custom";
+
+export interface SandboxPresetInfo {
+  id: "debian" | "alpine" | "ubuntu";
+  label: string;
+  base_image: string;
+  image_tag: string;
+  dockerfile: string;
+  build_cmd: string;
+  description: string;
+  installed: boolean;
+}
+
+export interface SandboxSettingsResponse {
+  mode: SandboxModeType;
+  preset: SandboxPresetId;
+  image: string;
+  custom_image: string;
+  docker_available: boolean;
+  docker_version?: string | null;
+  docker_error?: string | null;
+  presets: SandboxPresetInfo[];
+  source: "env" | "saved";
+}
+
+export interface SandboxSettingsUpdateRequest {
+  mode: SandboxModeType;
+  preset: SandboxPresetId;
+  custom_image?: string;
 }
 
 export interface TimelineEvent {

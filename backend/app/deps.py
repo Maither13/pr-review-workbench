@@ -14,12 +14,8 @@ from app.graph.workflow import build_pr_workflow
 from app.llm.client import LLMClient
 from app.llm.settings_service import DynamicLLMClient, LLMSettingsService
 from app.mcp_tools.git_server import SafeRepoToolBox
-from app.sandbox.docker_runner import (
-    DockerSandboxRunner,
-    LocalTempSandboxRunner,
-    MockSandboxRunner,
-    SandboxRunner,
-)
+from app.sandbox.docker_runner import SandboxRunner
+from app.sandbox.settings_service import DynamicSandboxRunner, SandboxSettingsService
 from app.services.cache import CacheBackend, InMemoryTTLCache, RedisCache
 from app.services.event_bus import EventBus
 from app.services.run_manager import RunManager
@@ -54,7 +50,13 @@ class AppContainer:
         else:
             self.dynamic_llm = DynamicLLMClient(self.llm_settings.build_client())
             self.llm = self.dynamic_llm
-        self.sandbox = sandbox or self._create_sandbox()
+        self.sandbox_settings = SandboxSettingsService(self.settings)
+        if sandbox is not None:
+            self.dynamic_sandbox: DynamicSandboxRunner | None = None
+            self.sandbox: SandboxRunner = sandbox
+        else:
+            self.dynamic_sandbox = DynamicSandboxRunner(self.sandbox_settings.build_runner())
+            self.sandbox = self.dynamic_sandbox
 
         self._exit_stack = AsyncExitStack()
         self.checkpointer = None
@@ -65,30 +67,6 @@ class AppContainer:
         if self.settings.redis_url.strip():
             return RedisCache(self.settings.redis_url.strip())
         return InMemoryTTLCache()
-
-    def _create_sandbox(self) -> SandboxRunner:
-        if self.settings.sandbox_mode == "docker":
-            return DockerSandboxRunner(
-                image=self.settings.sandbox_image,
-                archive_dir=self.settings.log_archive_dir,
-                max_concurrency=self.settings.sandbox_max_concurrency,
-                timeout_seconds=self.settings.sandbox_timeout_seconds,
-                mem_limit=self.settings.sandbox_mem_limit,
-                nano_cpus=self.settings.sandbox_nano_cpus,
-                pids_limit=self.settings.sandbox_pids_limit,
-                forbid_test_modification=self.settings.forbid_test_modification,
-            )
-        if self.settings.sandbox_mode == "local":
-            return LocalTempSandboxRunner(
-                archive_dir=self.settings.log_archive_dir,
-                max_concurrency=self.settings.sandbox_max_concurrency,
-                timeout_seconds=self.settings.sandbox_timeout_seconds,
-                forbid_test_modification=self.settings.forbid_test_modification,
-            )
-        return MockSandboxRunner(
-            archive_dir=self.settings.log_archive_dir,
-            step_delay_seconds=self.settings.mock_step_delay_seconds,
-        )
 
     async def startup(self) -> None:
         conn = await self._exit_stack.enter_async_context(

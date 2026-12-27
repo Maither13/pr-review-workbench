@@ -3,6 +3,7 @@ import { Eye, EyeOff, Loader2, X } from "lucide-react";
 import { apiClient } from "../../api/client";
 import type { LLMProviderType } from "../../api/types";
 import { useRunStore } from "../../stores/useRunStore";
+import { SandboxSettingsTab } from "./SandboxSettingsTab";
 
 const PRESETS: { id: string; label: string; baseUrl: string; model: string }[] = [
   { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
@@ -40,6 +41,7 @@ export function LLMSettingsModal() {
   const apiKeyId = useId();
   const apiKeyHintId = useId();
 
+  const [activeTab, setActiveTab] = useState<"llm" | "sandbox">("llm");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -190,10 +192,12 @@ export function LLMSettingsModal() {
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
             <h1 id={titleId} className="text-[15px] font-medium text-zinc-100">
-              模型与 API 密钥
+              工作台设置
             </h1>
             <p className="mt-0.5 text-xs text-zinc-500">
-              配置保存在本地后端数据目录，界面仅显示脱敏尾号。
+              {activeTab === "llm"
+                ? "配置保存在本地后端数据目录，界面仅显示脱敏尾号。"
+                : "切换沙箱执行模式与 Docker Linux 发行版预设。"}
             </p>
           </div>
           <button
@@ -206,13 +210,36 @@ export function LLMSettingsModal() {
           </button>
         </div>
 
+        <div className="mb-4 flex items-center gap-0.5 rounded-lg bg-white/[0.04] p-0.5 ring-1 ring-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setActiveTab("llm")}
+            className={`flex-1 rounded-md px-3 py-1.5 text-xs transition-colors ${
+              activeTab === "llm" ? "bg-white/[0.1] font-medium text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            模型与密钥
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("sandbox")}
+            className={`flex-1 rounded-md px-3 py-1.5 text-xs transition-colors ${
+              activeTab === "sandbox" ? "bg-white/[0.1] font-medium text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            沙箱环境
+          </button>
+        </div>
+
         {offline && (
           <div className="mb-4 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3.5 py-2.5 text-xs text-amber-200">
-            未检测到本地后端（:8000）。请先启动后端服务后再保存或测试 API 密钥。
+            未检测到本地后端（:8000）。请先启动后端服务后再保存或检测设置。
           </div>
         )}
 
-        {loading ? (
+        {activeTab === "sandbox" ? (
+          <SandboxSettingsTab offline={offline} onClose={handleClose} />
+        ) : loading ? (
           <div className="flex items-center justify-center gap-2 py-10 text-xs text-zinc-400">
             <Loader2 className="h-4 w-4 animate-spin" /> 读取当前配置…
           </div>

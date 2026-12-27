@@ -1020,7 +1020,7 @@ export const useRunStore = create<WorkbenchStore>((set, get) => {
         const health = await apiClient.health();
         set({
           backendHealthy: true,
-          backendInfo: `LLM: ${health.llm_provider}${health.llm_model ? ` (${health.llm_model})` : ""} · Sandbox: ${health.sandbox_mode}`,
+          backendInfo: `LLM: ${health.llm_provider}${health.llm_model ? ` (${health.llm_model})` : ""} · Sandbox: ${health.sandbox_mode}${health.sandbox_mode === "docker" && health.sandbox_image ? ` (${health.sandbox_image})` : ""}`,
         });
       } catch {
         set({ backendHealthy: false, backendInfo: null });

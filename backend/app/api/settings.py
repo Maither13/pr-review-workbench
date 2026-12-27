@@ -7,6 +7,8 @@ from app.api.schemas import (
     LLMSettingsUpdateRequest,
     LLMTestRequest,
     LLMTestResponse,
+    SandboxSettingsResponse,
+    SandboxSettingsUpdateRequest,
 )
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
@@ -37,5 +39,22 @@ async def test_llm_settings(
     container = request.app.state.container
     try:
         return await container.llm_settings.test_connection(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/sandbox", response_model=SandboxSettingsResponse)
+async def get_sandbox_settings(request: Request) -> SandboxSettingsResponse:
+    return await request.app.state.container.sandbox_settings.get_response()
+
+
+@router.put("/sandbox", response_model=SandboxSettingsResponse)
+async def update_sandbox_settings(
+    payload: SandboxSettingsUpdateRequest,
+    request: Request,
+) -> SandboxSettingsResponse:
+    container = request.app.state.container
+    try:
+        return await container.sandbox_settings.update(payload, container.dynamic_sandbox)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
