@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -11,7 +12,8 @@ import httpx
 
 from app.api.schemas import ChangedFile, ReviewIssue
 
-PROMPTS_DIR = Path(__file__).resolve().parent.parent.parent / "prompts"
+_MEIPASS = getattr(sys, "_MEIPASS", None)
+PROMPTS_DIR = (Path(_MEIPASS) / "prompts") if _MEIPASS else (Path(__file__).resolve().parent.parent.parent / "prompts")
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 
 

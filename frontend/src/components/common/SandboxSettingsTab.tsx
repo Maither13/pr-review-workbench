@@ -272,7 +272,9 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
               {copiedId === activePreset.id ? "已复制" : "复制"}
             </button>
           </div>
-          <code className="block break-all font-mono text-[11px] text-zinc-300">{activePreset.build_cmd}</code>
+          <code className="block overflow-x-auto whitespace-nowrap font-mono text-[11px] text-zinc-300">
+            {activePreset.build_cmd}
+          </code>
         </div>
       )}
 

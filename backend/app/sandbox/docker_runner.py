@@ -5,6 +5,7 @@ import base64
 import inspect
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -260,15 +261,21 @@ class LocalTempSandboxRunner:
             env["PYTHONPATH"] = f"{work_dir}{os.pathsep}{existing_pp}" if existing_pp else str(work_dir)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
 
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable, "--run-pytest", str(work_dir), "-q"]
+            else:
+                cmd = [sys.executable, "-m", "pytest", "-q"]
+            extra_kwargs: dict[str, Any] = {}
+            if sys.platform == "win32":
+                extra_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
             proc = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-m",
-                "pytest",
-                "-q",
+                *cmd,
                 cwd=str(work_dir),
                 env=env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                **extra_kwargs,
             )
 
             async def _drain_stdout() -> None:

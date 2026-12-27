@@ -23,6 +23,22 @@ export default function App() {
 
   useEffect(() => {
     void checkBackendAndInit();
+    // In bundled Tauri mode, the Python sidecar can take 2-4s to warm up; poll gently until ready.
+    const isTauri =
+      typeof window !== "undefined" &&
+      (window.location.protocol === "tauri:" || window.location.hostname === "tauri.localhost");
+    if (!isTauri) return;
+    let attempts = 0;
+    const retry = window.setInterval(() => {
+      attempts += 1;
+      const st = useRunStore.getState();
+      if (st.backendHealthy === true || attempts >= 15) {
+        window.clearInterval(retry);
+        return;
+      }
+      if (st.backendHealthy === false) void st.checkBackendAndInit();
+    }, 1000);
+    return () => window.clearInterval(retry);
   }, [checkBackendAndInit]);
 
   useEffect(() => {
