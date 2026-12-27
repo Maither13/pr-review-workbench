@@ -41,15 +41,57 @@ class GraphNodeDeps:
     reviewer_max_concurrency: int = 3
 
 
+_SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
+
+
 def _dedupe_issues(issues: list[ReviewIssue]) -> list[ReviewIssue]:
-    seen: set[tuple[str, int, str]] = set()
-    unique: list[ReviewIssue] = []
+    # Keep at most one issue per (file_path, line), favoring higher severity then more detailed suggestion.
+    by_loc: dict[tuple[str, int], ReviewIssue] = {}
+    order: list[tuple[str, int]] = []
     for issue in issues:
-        key = (issue.file_path, issue.line, issue.title.strip())
-        if key not in seen:
-            seen.add(key)
-            unique.append(issue)
-    return unique
+        key = (issue.file_path, issue.line)
+        existing = by_loc.get(key)
+        if existing is None:
+            by_loc[key] = issue
+            order.append(key)
+        else:
+            cur_score = (_SEVERITY_RANK.get(issue.severity, 0), len(issue.suggestion))
+            old_score = (_SEVERITY_RANK.get(existing.severity, 0), len(existing.suggestion))
+            if cur_score > old_score:
+                by_loc[key] = issue
+    return [by_loc[k] for k in order]
+
+
+def _is_test_path(rel_path: str) -> bool:
+    name = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
+    return name.startswith("test_") or name.endswith("_test.py") or "/tests/" in f"/{rel_path.replace(chr(92), '/')}/"
+
+
+def _collect_target_sources(
+    toolbox: SafeRepoToolBox,
+    repo_rel_path: str,
+    changed_files: list[ChangedFile],
+    review_issues: list[ReviewIssue],
+    *,
+    max_files: int = 4,
+    max_lines: int = 300,
+) -> dict[str, str]:
+    """Read exact numbered lines of non-test target files so the fixer can emit valid Unified Diff hunks."""
+    candidates: list[str] = []
+    for rel in [f.path for f in changed_files] + [i.file_path for i in review_issues]:
+        norm = rel.replace("\\", "/").lstrip("./")
+        if norm and norm not in candidates and not _is_test_path(norm):
+            candidates.append(norm)
+
+    sources: dict[str, str] = {}
+    for rel in candidates[:max_files]:
+        try:
+            content = toolbox.read_repo_file(f"{repo_rel_path}/{rel}", max_lines=max_lines)
+        except (PathTraversalError, FileNotFoundError, OSError):
+            continue
+        numbered = "\n".join(f"{idx:>4}| {line}" for idx, line in enumerate(content.splitlines(), start=1))
+        sources[rel] = numbered
+    return sources
 
 
 def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
@@ -338,6 +380,12 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         feedback_parts = [p for p in (state.patch_validation_error, state.instruction_override) if p]
         previous_error = " | ".join(feedback_parts) if feedback_parts else None
 
+        source_contexts = _collect_target_sources(
+            deps.toolbox,
+            state.repo_path,
+            state.changed_files,
+            state.review_issues,
+        )
         proposal = await deps.llm.generate_patch(
             pr_id=state.pr_id,
             review_issues=state.review_issues,
@@ -345,6 +393,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             retry_count=state.retry_count,
             ast_contexts=state.ast_contexts,
             previous_error=previous_error,
+            source_contexts=source_contexts or None,
         )
         token_used = state.token_used + proposal.tokens_used
 

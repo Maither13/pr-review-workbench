@@ -41,6 +41,7 @@ class _StubbornBadLLM(MockLLMClient):
         retry_count: int,
         ast_contexts=None,
         previous_error=None,
+        source_contexts=None,
     ) -> PatchProposalResult:
         return PatchProposalResult(
             patch_diff="--- a/auth.py\n+++ b/auth.py\n@@ -1 +1 @@\n-old\n+still_broken\n",

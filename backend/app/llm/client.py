@@ -62,6 +62,7 @@ class LLMClient(Protocol):
         retry_count: int,
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
+        source_contexts: dict[str, str] | None = None,
     ) -> PatchProposalResult: ...
 
 
@@ -189,6 +190,7 @@ class MockLLMClient:
         retry_count: int,
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
+        source_contexts: dict[str, str] | None = None,
     ) -> PatchProposalResult:
         if self.step_delay_seconds > 0:
             await asyncio.sleep(self.step_delay_seconds)
@@ -309,6 +311,8 @@ class OpenAICompatibleLLMClient:
                 f"PR: {pr_id}\nAST Context:\n{ast_block}\n"
                 f"Files: {[f.model_dump() for f in changed_files]}\n"
                 f"Chunks:\n{diff_chunks}\n"
+                "Rules: report each distinct defect ONCE on its exact offending line (not the function signature). "
+                "Do not report issues in files/lines outside Chunks. Double-check parameter order against the function definition before flagging tests.\n"
                 'Return strict JSON: {"issues": [{"file_path": "", "line": 1, "severity": "high|medium|low", '
                 '"title": "", "suggestion": ""}]}'
             ),
@@ -325,13 +329,21 @@ class OpenAICompatibleLLMClient:
         retry_count: int,
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
+        source_contexts: dict[str, str] | None = None,
     ) -> PatchProposalResult:
         ast_block = "\n".join(ast_contexts or []) or "none"
+        source_block = (
+            "\n\n".join(f"### {path}\n{text}" for path, text in source_contexts.items())
+            if source_contexts
+            else "none"
+        )
         feedback_block = f"\nPrevious Patch Rejection Feedback:\n{previous_error}\n" if previous_error else ""
         data, tokens = await self._chat_json(
             self._load_prompt("fixer"),
             (
                 f"PR: {pr_id}\nRetry: {retry_count}\nAST Context:\n{ast_block}\n"
+                f"Target Source Files (1-based line numbers; copy context lines verbatim without the 'NNN| ' prefix):\n"
+                f"{source_block}\n"
                 f"Issues: {[i.model_dump() for i in review_issues]}\n"
                 f"Pytest Logs:\n{trimmed_logs}{feedback_block}\n"
                 'Return strict JSON: {"summary": "...", "patch_diff": "--- a/...\\n+++ b/...\\n@@ ... @@\\n..."}'

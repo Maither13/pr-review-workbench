@@ -106,6 +106,7 @@ class DynamicLLMClient:
         retry_count: int,
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
+        source_contexts: dict[str, str] | None = None,
     ) -> PatchProposalResult:
         return await self._inner.generate_patch(
             pr_id=pr_id,
@@ -114,6 +115,7 @@ class DynamicLLMClient:
             retry_count=retry_count,
             ast_contexts=ast_contexts,
             previous_error=previous_error,
+            source_contexts=source_contexts,
         )
 
 
