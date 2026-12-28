@@ -1,0 +1,8 @@
+{
+  "id": "11_interval_merger",
+  "category": "algorithms",
+  "difficulty": "easy",
+  "title": "Overlapping & nested interval merge without sorting",
+  "module": "intervals.py",
+  "test": "test_intervals.py"
+}

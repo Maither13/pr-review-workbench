@@ -1,0 +1,8 @@
+{
+  "id": "03_rate_limiter_sliding_window",
+  "category": "reliability",
+  "difficulty": "medium",
+  "title": "Sliding-window rate limiter boundary & stale timestamp pruning",
+  "module": "rate_limiter.py",
+  "test": "test_rate_limiter.py"
+}

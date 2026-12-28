@@ -1,0 +1,8 @@
+{
+  "id": "10_webhook_hmac_verifier",
+  "category": "security",
+  "difficulty": "medium",
+  "title": "Webhook HMAC-SHA256 replay window & signature verification",
+  "module": "webhook_auth.py",
+  "test": "test_webhook_auth.py"
+}

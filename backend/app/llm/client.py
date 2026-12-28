@@ -7,6 +7,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlparse
 
 import httpx
 
@@ -203,6 +204,11 @@ class MockLLMClient:
         )
 
 
+def _is_loopback_base_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
 class OpenAICompatibleLLMClient:
     """OpenAI-compatible async client with JSON extraction, schema retry, and transport injection."""
 
@@ -228,13 +234,12 @@ class OpenAICompatibleLLMClient:
         return prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else ""
 
     async def _chat_json(self, system_prompt: str, user_prompt: str) -> tuple[dict[str, Any], int]:
-        if not self.api_key:
+        if not self.api_key and not _is_loopback_base_url(self.base_url):
             raise RuntimeError("LLM_API_KEY is required when LLM_PROVIDER=openai_compatible.")
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

@@ -1,0 +1,8 @@
+{
+  "id": "08_currency_decimal_rounding",
+  "category": "finance",
+  "difficulty": "medium",
+  "title": "Invoice total precision with Decimal & ROUND_HALF_UP",
+  "module": "billing.py",
+  "test": "test_billing.py"
+}

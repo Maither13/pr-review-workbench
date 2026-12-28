@@ -1,7 +1,7 @@
 # PR Review Workbench 前后端接口与数据结构契约（API_CONTRACT）
 
-- **契约版本**：`v1.0`（对应后端 `app_version = 0.2.0`）
-- **权威源码**：`backend/app/main.py`、`backend/app/api/runs.py`、`backend/app/api/schemas.py`、`backend/app/services/event_bus.py`、`backend/app/graph/nodes.py`、`backend/app/graph/state.py`
+- **契约版本**：`v1.1`（对应后端 `app_version = 0.2.0`）
+- **权威源码**：`backend/app/main.py`、`backend/app/api/runs.py`、`backend/app/api/settings.py`、`backend/app/api/schemas.py`、`backend/app/services/event_bus.py`、`backend/app/graph/nodes.py`、`backend/app/graph/state.py`
 - **默认本地地址**：`http://127.0.0.1:8000`
 - **OpenAPI 自动模式**：`GET /openapi.json`（交互文档 `GET /docs`）
 
@@ -18,23 +18,28 @@
 
 ---
 
-## 2. 10 个后端端点总览
+## 2. 后端端点总览（15 个 OpenAPI 路径 / 16 个接口组合）
 
 | # | Method | Path | 成功状态码 | 响应模型 / 类型 | 核心职责 |
 | :-: | :--- | :--- | :-: | :--- | :--- |
-| 1 | `GET` | `/health` | `200` | `dict[str, str]` | 健康检查与当前 LLM / Sandbox 模式确认 |
-| 2 | `POST` | `/api/v1/runs` | `201` | `RunSummary` | 创建 PR 审查任务并排队异步执行 LangGraph |
+| 1 | `GET` | `/health` | `200` | `dict[str, str]` | 健康检查与当前 LLM / Sandbox 模式及镜像确认 |
+| 2 | `POST` | `/api/v1/runs` | `201` | `RunSummary` | 校验 `repo_path` 白名单并创建 PR 审查任务异步调度 |
 | 3 | `GET` | `/api/v1/runs` | `200` | `list[RunSummary]` | 获取历史任务列表（按 `created_at` 倒序，最多 50 条） |
 | 4 | `GET` | `/api/v1/runs/{thread_id}` | `200` | `RunDetail` | 获取单次任务全量聚合状态、问题列表、补丁与执行记录 |
-| 5 | `GET` | `/api/v1/runs/{thread_id}/stream` | `200` | `text/event-stream` | 订阅实时 SSE 事件流（连接时先回放完整历史事件） |
+| 5 | `GET` | `/api/v1/runs/{thread_id}/stream` | `200` | `text/event-stream` | 订阅实时 SSE 事件流（连接时先回放历史事件） |
 | 6 | `POST` | `/api/v1/runs/{thread_id}/approve` | `200` | `ApprovalResponse` | 提交人工审批决策（批准 / 打回重修 / 驳回），唤醒 `interrupt()` |
 | 7 | `GET` | `/api/v1/runs/{thread_id}/checkpoints` | `200` | `CheckpointListResponse` | 按时间顺序获取状态机不可变快照链表 |
 | 8 | `POST` | `/api/v1/runs/{thread_id}/replay` | `201` | `ReplayRunResponse` | 基于历史 `checkpoint_id` 时间旅行分支重跑 |
 | 9 | `GET` | `/api/v1/runs/{thread_id}/diff` | `200` | `RunDiffResponse` | 获取原始 PR Diff（`raw_diff`）与当前自愈补丁（`proposed_patch`） |
 | 10 | `GET` | `/api/v1/runs/{thread_id}/files` | `200` | `RepoFileResponse` | 按路径白名单只读获取目标仓库源码文件（拦截路径穿越） |
-| 11* | `GET` | `/api/v1/runs/{thread_id}/executions/{exec_id}/log` | `200` | `ExecutionLogResponse` | 获取单次沙箱执行的完整归档日志（突破 4,000 字符截断） |
+| 11 | `GET` | `/api/v1/runs/{thread_id}/executions/{exec_id}/log` | `200` | `ExecutionLogResponse` | 获取单次沙箱执行的完整归档日志（突破 4,000 字符截断） |
+| 12 | `GET` | `/api/v1/settings/llm` | `200` | `LLMSettingsResponse` | 读取当前生效 LLM 配置（仅脱敏尾号） |
+| 13 | `PUT` | `/api/v1/settings/llm` | `200` | `LLMSettingsResponse` | 校验并热切换 LLM 引擎、模型与密钥 |
+| 14 | `POST` | `/api/v1/settings/llm/test` | `200` | `LLMTestResponse` | 测试指定 LLM 端点连通性（跨域名禁止复用已存密钥） |
+| 15 | `GET` | `/api/v1/settings/sandbox` | `200` | `SandboxSettingsResponse` | 读取当前沙箱模式、Docker 状态与 Linux 发行版预设 |
+| 16 | `PUT` | `/api/v1/settings/sandbox` | `200` | `SandboxSettingsResponse` | 校验并热切换沙箱模式与容器镜像 |
 
-> 注：以上表格中 `/health`（系统端点）+ `/api/v1/runs` 下的 9 个业务端点 = 共 **10 个 OpenAPI 路由**（上表按业务分组列出时将 `/api/v1/runs` 的 `POST` 与 `GET` 分别列出，共 11 个 Method+Path 组合，对应 10 个 OpenAPI path key）。
+> 注：表中按 `Method + Path` 共计 **16 个接口组合**（其中 `/api/v1/runs`、`/api/v1/settings/llm`、`/api/v1/settings/sandbox` 各含 2 个 Method，对应 **13 个独立 Path**；详见 `/openapi.json`）。
 
 ---
 
@@ -48,11 +53,15 @@
 {
   "status": "ok",
   "llm_provider": "mock",
-  "sandbox_mode": "docker"
+  "llm_model": "deepseek-chat",
+  "sandbox_mode": "local",
+  "sandbox_image": "pr-workbench-sandbox:latest"
 }
 ```
 - `llm_provider`：`"mock" | "openai_compatible"`
+- `llm_model`：当前生效模型名称
 - `sandbox_mode`：`"mock" | "local" | "docker"`
+- `sandbox_image`：当前选中的 Docker 镜像标签
 
 ---
 
@@ -84,6 +93,9 @@
   "updated_at": "2026-12-08T07:30:00Z"
 }
 ```
+- **Errors**：
+  - `403`：`repo_path` 触发路径穿越或绝对路径越权（`PathTraversalError`）
+  - `404`：`repo_path` 对应目录不存在
 
 ---
 
@@ -135,7 +147,7 @@
 ```
 - **三种 `decision` 业务行为**：
   - `"approve"`：结束任务为 `completed`。当 `apply_patch === true` 或（`apply_patch === null/undefined` 且服务端 `AUTO_APPLY_ON_APPROVE=true`）且 `proposed_patch` 非空时，校验白名单后安全落盘至目标仓库，写入 `patch_applied=true` 与 `applied_files`；若落盘冲突或校验失败，终态转为 `failed`。
-  - `"revise"`：将 `feedback` 注入 `instruction_override`，`revise_count += 1`，清空旧 `approval_id`、`circuit_breaker_reason`、`error_hashes`，必要时顺延 `max_retries`，路由回 `self_healing_fixer` → `sandbox_runner` → 再次在 `hitl_gate` 生成新 `approval_id` 挂起。
+  - `"revise"`：将 `feedback` 注入 `instruction_override`（在 `self_healing_fixer` 消费后自动清空），`revise_count += 1`，清空旧 `approval_id`、`circuit_breaker_reason`、`error_hashes`，必要时顺延 `max_retries` 并在 Token 已触顶时追加 `4000` 预算余量，路由回 `self_healing_fixer` → `sandbox_runner` → 再次在 `hitl_gate` 生成新 `approval_id` 挂起。
   - `"reject"`：终止任务。若原任务处于熔断转人工状态则终态为 `circuit_broken`，否则为 `rejected`。
 - **Response `200 OK`**：`ApprovalResponse`
 ```json
@@ -177,7 +189,7 @@
 - **分支规则**：
   - 源节点属于 `{"diff_planner", "code_reviewer", "sandbox_runner", "self_healing_fixer"}` 时，紧随该节点之后续跑；
   - 若选中终端/挂起节点（如 `hitl_gate`），自动回退以 `as_node="code_reviewer"` 从 `sandbox_runner` 重新验证。
-  - 自动清空新分支的 `circuit_breaker_reason`、`approval_*` 与 `final_*`。
+  - 自动清空新分支的 `circuit_breaker_reason`、`error_hashes`、`patch_validation_error`、`patch_applied`、`applied_files`、`revise_count`、`approval_*` 与 `final_*`。
 - **Response `201 Created`**：`ReplayRunResponse`
 ```json
 {
@@ -566,7 +578,7 @@ data: {"status": "completed", "final_report": "补丁已获人工批准（apr_8e
 
 ### 6.3 `POST /api/v1/settings/llm/test`
 
-使用表单传入或已保存的密钥向 `{base_url}/chat/completions` 发送极小请求（`max_tokens: 1`）测试连通性。
+向 `{base_url}/chat/completions` 发送极小请求（`max_tokens: 1`）测试连通性。安全策略：仅当请求中的 `base_url` 与当前已保存配置**同源（协议 + 主机 + 端口一致）**时，留空的 `api_key` 才会复用已保存密钥；跨域名测试必须显式传入新密钥（防止已存 Key 外泄），且拦截链路本地/云元数据 SSRF 地址。
 
 响应字段：`ok: bool`、`latency_ms: int`、`model: string`、`message: string`（错误信息不会回显 API Key）。
 

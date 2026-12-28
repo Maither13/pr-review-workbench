@@ -22,23 +22,37 @@ export default function App() {
   const closeDrawer = useRunStore((s) => s.closeDrawer);
 
   useEffect(() => {
-    void checkBackendAndInit();
-    // In bundled Tauri mode, the Python sidecar can take 2-4s to warm up; poll gently until ready.
     const isTauri =
       typeof window !== "undefined" &&
       (window.location.protocol === "tauri:" || window.location.hostname === "tauri.localhost");
-    if (!isTauri) return;
+
+    if (!isTauri) {
+      void checkBackendAndInit();
+      return;
+    }
+
+    // In bundled Tauri mode, silently wait for the Python sidecar to warm up without flashing an offline toast.
+    let cancelled = false;
     let attempts = 0;
-    const retry = window.setInterval(() => {
+    const maxAttempts = 25;
+
+    const probe = async () => {
       attempts += 1;
-      const st = useRunStore.getState();
-      if (st.backendHealthy === true || attempts >= 15) {
+      const ready = await checkBackendAndInit({ silentFallback: attempts < maxAttempts });
+      if (cancelled || ready || attempts >= maxAttempts) {
         window.clearInterval(retry);
-        return;
       }
-      if (st.backendHealthy === false) void st.checkBackendAndInit();
+    };
+
+    const retry = window.setInterval(() => {
+      void probe();
     }, 1000);
-    return () => window.clearInterval(retry);
+    void probe();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(retry);
+    };
   }, [checkBackendAndInit]);
 
   useEffect(() => {

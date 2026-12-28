@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import { Check } from "lucide-react";
 import type { NodeRuntimeStatus } from "../../api/types";
 import { useActiveView, useRunStore } from "../../stores/useRunStore";
+import { InlineCodeText } from "../common/InlineCodeText";
 import { NODE_LABEL, NODE_SHORT_LABEL, STATUS_LABEL, STATUS_PILL } from "../common/status";
 
 type StepId = "diff_planner" | "code_reviewer" | "sandbox_runner" | "self_healing_fixer" | "hitl_gate";
@@ -100,7 +101,9 @@ export function FlowCanvas() {
 
       {/* One plain sentence describing the active step (no truncation mess) */}
       {activeStep && activeSummary && !view.pendingApproval && (
-        <p className="mt-2.5 text-xs text-zinc-400">{activeSummary}</p>
+        <p className="mt-2.5 text-xs text-zinc-400">
+          <InlineCodeText text={activeSummary} />
+        </p>
       )}
 
       {/* Calm callout bar when approval is pending and the right drawer is closed */}
@@ -108,7 +111,9 @@ export function FlowCanvas() {
         <div className="mt-3.5 flex items-center justify-between gap-4 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-4 py-2.5">
           <div className="min-w-0">
             <span className="text-xs font-medium text-amber-200">等待你审批</span>
-            <span className="ml-2 text-xs text-zinc-300">{view.pendingApproval.summary}</span>
+            <span className="ml-2 text-xs text-zinc-300">
+              <InlineCodeText text={view.pendingApproval.summary} />
+            </span>
           </div>
           <button
             type="button"

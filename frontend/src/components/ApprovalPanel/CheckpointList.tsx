@@ -108,7 +108,7 @@ export function CheckpointList({ view }: { view: RunView }) {
                   → {ckpt.next_node ? (NODE_LABEL[ckpt.next_node] ?? ckpt.next_node) : "结束"}
                 </span>
               </div>
-              <div className="mt-1 flex items-center justify-between gap-2 pl-5 font-mono text-[11px] text-zinc-600">
+              <div className="mt-1 flex items-center justify-between gap-2 pl-5 font-mono text-[11px] text-zinc-500">
                 <span className="truncate">{ckpt.checkpoint_id}</span>
                 <span className="shrink-0">
                   {ckpt.created_at ? new Date(ckpt.created_at).toLocaleTimeString("zh-CN", { hour12: false }) : ""}

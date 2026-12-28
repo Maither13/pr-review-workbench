@@ -1,0 +1,8 @@
+{
+  "id": "12_pagination_cursor",
+  "category": "api",
+  "difficulty": "easy",
+  "title": "Pagination total_pages, slicing & has_next boundary math",
+  "module": "paginator.py",
+  "test": "test_paginator.py"
+}

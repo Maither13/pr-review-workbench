@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { ApprovalDecision } from "../../api/types";
 import { useRunStore, type RunView } from "../../stores/useRunStore";
+import { InlineCodeText } from "../common/InlineCodeText";
 
 export function HitlApprovalCard({ view }: { view: RunView }) {
   const submitApproval = useRunStore((s) => s.submitApproval);
@@ -49,7 +50,7 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
       {/* Concise summary card */}
       <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3.5">
         <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200">
-          {pending.summary || "（无摘要）"}
+          <InlineCodeText text={pending.summary || "（无摘要）"} />
         </p>
 
         <div className="mt-3 grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3">
@@ -147,7 +148,7 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
         </div>
       </div>
 
-      <p className="font-mono text-[11px] text-zinc-600">单号 {pending.approval_id}</p>
+      <p className="font-mono text-[11px] text-zinc-500">单号 {pending.approval_id}</p>
     </div>
   );
 }

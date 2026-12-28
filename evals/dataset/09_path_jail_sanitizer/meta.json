@@ -1,0 +1,8 @@
+{
+  "id": "09_path_jail_sanitizer",
+  "category": "security",
+  "difficulty": "medium",
+  "title": "Path traversal jail prefix-collision bypass",
+  "module": "path_jail.py",
+  "test": "test_path_jail.py"
+}

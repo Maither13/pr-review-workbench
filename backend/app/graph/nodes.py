@@ -106,17 +106,15 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 "summary": f"正在解析 {state.repo_path} ({state.pr_id}) 变更与 Python AST 依赖",
             },
         )
-        try:
-            raw_diff = deps.toolbox.get_pr_diff(repo_rel_path=state.repo_path, pr_id=state.pr_id)
-            target_repo = deps.toolbox.resolve_safe_path(state.repo_path)
-        except (PathTraversalError, FileNotFoundError) as exc:
-            raw_diff = f"# Diff fallback ({exc})"
-            target_repo = None
+        target_repo = deps.toolbox.resolve_safe_path(state.repo_path)
+        if not target_repo.is_dir():
+            raise FileNotFoundError(f"Repository directory not found: {state.repo_path}")
+        raw_diff = deps.toolbox.get_pr_diff(repo_rel_path=state.repo_path, pr_id=state.pr_id)
 
         stored_raw_diff = raw_diff[:MAX_STORED_RAW_DIFF_CHARS]
         parsed = parse_unified_diff(raw_diff)
         cache_key = f"pr_plan:{state.repo_path}:{parsed.diff_hash}"
-        cached = await deps.cache.get_json(cache_key)
+        cached = await deps.cache.get_json(cache_key) if raw_diff.strip() else None
 
         if cached is not None:
             changed_files = [ChangedFile.model_validate(item) for item in cached["changed_files"]]
@@ -160,15 +158,16 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         diff_chunks = parsed.chunks or plan.diff_chunks
         token_used = state.token_used + plan.tokens_used
 
-        await deps.cache.set_json(
-            cache_key,
-            {
-                "changed_files": [f.model_dump(mode="json") for f in changed_files],
-                "diff_chunks": diff_chunks,
-                "ast_contexts": ast_contexts,
-            },
-            ttl_seconds=deps.cache_ttl_seconds,
-        )
+        if raw_diff.strip():
+            await deps.cache.set_json(
+                cache_key,
+                {
+                    "changed_files": [f.model_dump(mode="json") for f in changed_files],
+                    "diff_chunks": diff_chunks,
+                    "ast_contexts": ast_contexts,
+                },
+                ttl_seconds=deps.cache_ttl_seconds,
+            )
 
         await deps.event_bus.publish(
             state.thread_id,
@@ -291,10 +290,9 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             },
         )
 
-        try:
-            target_repo = deps.toolbox.resolve_safe_path(state.repo_path)
-        except PathTraversalError:
-            target_repo = deps.toolbox.base_dir
+        target_repo = deps.toolbox.resolve_safe_path(state.repo_path)
+        if not target_repo.is_dir():
+            raise FileNotFoundError(f"Repository directory not found: {state.repo_path}")
 
         async def _emit_log(line: str, level: str) -> None:
             await deps.event_bus.publish(
@@ -428,6 +426,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             "proposed_patch": patch_diff,
             "patch_summary": summary,
             "patch_validation_error": patch_validation_error,
+            "instruction_override": "",
             "retry_count": next_retry,
             "token_used": token_used,
         }
@@ -502,6 +501,11 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         if decision == "revise":
             next_revise = state.revise_count + 1
             next_max_retries = max(state.max_retries, state.retry_count + 1)
+            next_token_budget = (
+                max(state.token_budget, state.token_used + 4000)
+                if state.token_used >= state.token_budget
+                else state.token_budget
+            )
             await deps.event_bus.publish(
                 state.thread_id,
                 "node_state",
@@ -519,6 +523,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 "instruction_override": feedback,
                 "revise_count": next_revise,
                 "max_retries": next_max_retries,
+                "token_budget": next_token_budget,
                 "circuit_breaker_reason": None,
                 "error_hashes": [],
             }

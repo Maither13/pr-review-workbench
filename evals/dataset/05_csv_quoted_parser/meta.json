@@ -1,0 +1,8 @@
+{
+  "id": "05_csv_quoted_parser",
+  "category": "parsing",
+  "difficulty": "medium",
+  "title": "RFC 4180 CSV line parser with quoted commas & escaped quotes",
+  "module": "csv_line.py",
+  "test": "test_csv_line.py"
+}

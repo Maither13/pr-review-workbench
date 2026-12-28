@@ -37,7 +37,12 @@ def _get_bus(request: Request) -> EventBus:
 @router.post("", response_model=RunSummary, status_code=status.HTTP_201_CREATED)
 async def create_run(payload: CreateRunRequest, request: Request) -> RunSummary:
     manager = _get_manager(request)
-    return manager.create_and_start_run(payload)
+    try:
+        return manager.create_and_start_run(payload)
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("", response_model=list[RunSummary])

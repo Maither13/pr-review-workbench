@@ -1,27 +1,57 @@
 """Frozen-friendly entrypoint for the PR Review Workbench FastAPI sidecar."""
 from __future__ import annotations
 
+import datetime
 import os
 import shutil
 import sys
+import traceback
 from pathlib import Path
 
+MAX_SIDECAR_LOG_BYTES = 2 * 1024 * 1024
 
-def _ensure_stdio() -> None:
+
+def resolve_app_root() -> Path:
+    local_app_data = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    return Path(os.environ.get("PRWB_DATA_DIR") or (local_app_data / "PRReviewWorkbench"))
+
+
+def _open_sidecar_log(log_path: Path):
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if log_path.exists():
+        try:
+            if log_path.stat().st_size > MAX_SIDECAR_LOG_BYTES:
+                rotated = log_path.with_suffix(".log.old")
+                log_path.replace(rotated)
+        except OSError:
+            pass
+    return open(log_path, "a", encoding="utf-8", buffering=1)
+
+
+def _ensure_stdio(log_path: Path | None = None) -> None:
     # Under console=False (Windows GUI subsystem), stdout/stderr can be None, which breaks uvicorn logging.
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    stream = None
+    if log_path is not None:
+        try:
+            stream = _open_sidecar_log(log_path)
+        except OSError:
+            stream = None
+    if stream is None:
+        stream = open(os.devnull, "w", encoding="utf-8")
     if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        sys.stdout = stream
     if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+        sys.stderr = stream
 
 
-def _configure_runtime_env() -> None:
+def _configure_runtime_env() -> Path | None:
     frozen = bool(getattr(sys, "frozen", False))
     if not frozen:
-        return
+        return None
 
-    local_app_data = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    app_root = Path(os.environ.get("PRWB_DATA_DIR") or (local_app_data / "PRReviewWorkbench"))
+    app_root = resolve_app_root()
     data_dir = app_root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -40,6 +70,8 @@ def _configure_runtime_env() -> None:
             target_demo.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(bundled_demo, target_demo)
 
+    return data_dir / "sidecar.log"
+
 
 def _maybe_run_pytest_subprocess() -> None:
     if len(sys.argv) >= 3 and sys.argv[1] == "--run-pytest":
@@ -54,16 +86,24 @@ def _maybe_run_pytest_subprocess() -> None:
 
 
 def main() -> None:
-    _ensure_stdio()
+    # Keep subprocess pytest stdout/stderr attached to caller pipes before any log redirection.
     _maybe_run_pytest_subprocess()
-    _configure_runtime_env()
-
-    import uvicorn
-    from app.main import app
+    log_path = _configure_runtime_env()
+    _ensure_stdio(log_path)
 
     host = os.environ.get("PRWB_HOST", "127.0.0.1")
     port = int(os.environ.get("PRWB_PORT", "8000"))
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    print(f"[{ts}] [sidecar] starting FastAPI on {host}:{port} (frozen={getattr(sys, 'frozen', False)})", flush=True)
+
+    try:
+        import uvicorn
+        from app.main import app
+
+        uvicorn.run(app, host=host, port=port, log_level="warning")
+    except Exception:
+        traceback.print_exc()
+        raise
 
 
 if __name__ == "__main__":

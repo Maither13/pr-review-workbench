@@ -1,0 +1,8 @@
+{
+  "id": "07_retry_backoff_jitter",
+  "category": "reliability",
+  "difficulty": "easy",
+  "title": "Exponential retry backoff attempt indexing & max_delay cap",
+  "module": "backoff.py",
+  "test": "test_backoff.py"
+}

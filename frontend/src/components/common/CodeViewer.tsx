@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef } from "react";
 import type { ReviewIssue } from "../../api/types";
+import { InlineCodeText } from "./InlineCodeText";
 import { SEVERITY_BADGE, SEVERITY_LABEL } from "./status";
 
 interface CodeViewerProps {
@@ -56,7 +57,7 @@ export function CodeViewer({ path, content, truncated, issues, focusLine }: Code
                 topSeverity ? LINE_MARK[topSeverity] : focused ? "border-l-zinc-200 bg-zinc-100/10" : "border-l-transparent"
               }`}
             >
-              <span className="w-12 shrink-0 select-none pr-3 text-right text-[11px] text-zinc-600">{lineNo}</span>
+              <span className="w-12 shrink-0 select-none pr-3 text-right text-[11px] text-zinc-500">{lineNo}</span>
               <span className="whitespace-pre pr-6 text-zinc-200">{text || " "}</span>
             </div>
             {lineIssues?.map((issue, idx) => (
@@ -68,9 +69,13 @@ export function CodeViewer({ path, content, truncated, issues, focusLine }: Code
                   <span className={`text-[11px] ${SEVERITY_BADGE[issue.severity]}`}>
                     {SEVERITY_LABEL[issue.severity]}风险
                   </span>
-                  <span className="font-medium text-zinc-100">{issue.title}</span>
+                  <span className="font-medium text-zinc-100">
+                    <InlineCodeText text={issue.title} />
+                  </span>
                 </div>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">{issue.suggestion}</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+                  <InlineCodeText text={issue.suggestion} />
+                </p>
               </div>
             ))}
           </Fragment>

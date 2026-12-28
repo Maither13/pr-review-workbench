@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,10 @@ from typing import Any
 ALLOWED_GIT_SUBCOMMANDS = frozenset({"diff", "status", "log", "show"})
 FORBIDDEN_GIT_ARG_PREFIXES = (
     "-c",
+    "-C",
     "--config",
+    "--bare",
+    "--no-index",
     "--upload-pack",
     "--receive-pack",
     "--exec",
@@ -17,8 +21,12 @@ FORBIDDEN_GIT_ARG_PREFIXES = (
     "--output",
     "--git-dir",
     "--work-tree",
+    "--git-common-dir",
+    "--namespace",
+    "--super-prefix",
 )
 SHELL_META_CHARS = frozenset({";", "|", "&", "`", "$", ">", "<", "\n", "\r"})
+_ABS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
 class PathTraversalError(ValueError):
@@ -65,6 +73,16 @@ class SafeRepoToolBox:
             for prefix in FORBIDDEN_GIT_ARG_PREFIXES:
                 if arg == prefix or arg.startswith(f"{prefix}="):
                     raise CommandWhitelistError(f"Forbidden git option rejected: {arg}")
+            if (len(arg) > 2 and (arg.startswith("-c") or arg.startswith("-C"))):
+                raise CommandWhitelistError(f"Forbidden git option rejected: {arg}")
+            if (
+                arg.startswith(("/", "\\", "~/"))
+                or _ABS_DRIVE_RE.match(arg)
+                or arg == ".."
+                or "../" in arg
+                or "..\\" in arg
+            ):
+                raise CommandWhitelistError(f"Unsafe path argument rejected: {arg}")
 
         repo_dir = self.resolve_safe_path(repo_rel_path)
         if not repo_dir.exists():

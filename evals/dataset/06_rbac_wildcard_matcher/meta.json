@@ -1,0 +1,8 @@
+{
+  "id": "06_rbac_wildcard_matcher",
+  "category": "security",
+  "difficulty": "medium",
+  "title": "RBAC wildcard matching & explicit deny-overrides-allow",
+  "module": "rbac.py",
+  "test": "test_rbac.py"
+}

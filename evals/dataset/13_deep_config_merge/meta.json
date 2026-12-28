@@ -1,0 +1,8 @@
+{
+  "id": "13_deep_config_merge",
+  "category": "config",
+  "difficulty": "medium",
+  "title": "Non-mutating recursive dictionary merge",
+  "module": "config_merge.py",
+  "test": "test_config_merge.py"
+}

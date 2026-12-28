@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import tempfile
@@ -39,15 +40,41 @@ def mask_api_key(key: str) -> str:
     return f"{cleaned[:3]}****{cleaned[-4:]}"
 
 
+_BLOCKED_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "metadata"})
+
+
 def validate_base_url(raw_url: str) -> str:
-    """Allow only http/https endpoints with a non-empty host."""
+    """Allow only http/https endpoints with a non-empty host, blocking cloud metadata/link-local SSRF targets."""
     url = raw_url.strip().rstrip("/")
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError("Base URL 必须是以 http:// 或 https:// 开头的合法地址")
     if any(ch.isspace() for ch in url):
         raise ValueError("Base URL 不能包含空格")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("Base URL 缺少合法主机名")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("禁止使用云元数据地址作为 Base URL")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_link_local or ip.is_unspecified or ip.is_multicast):
+        raise ValueError("禁止使用链路本地或保留地址作为 Base URL")
     return url
+
+
+def _origin_tuple(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+def _same_origin(url_a: str, url_b: str) -> bool:
+    return _origin_tuple(url_a) == _origin_tuple(url_b)
 
 
 def _is_loopback_host(url: str) -> bool:
@@ -173,6 +200,8 @@ class LLMSettingsService:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(payload)
+            if os.name != "nt":
+                os.chmod(tmp_name, 0o600)
             os.replace(tmp_name, self._file_path)
         finally:
             if os.path.exists(tmp_name):
@@ -239,12 +268,17 @@ class LLMSettingsService:
         if not model:
             raise ValueError("请填写模型名称")
 
-        api_key = (
-            payload.api_key.strip()
-            if payload.api_key is not None and payload.api_key.strip()
-            else self.config.api_key
-        )
+        provided_key = payload.api_key.strip() if payload.api_key is not None else ""
+        if provided_key:
+            api_key = provided_key
+        elif self.config.api_key and _same_origin(base_url, self.config.base_url):
+            api_key = self.config.api_key
+        else:
+            api_key = ""
+
         if not api_key and not _is_loopback_host(base_url):
+            if self.config.api_key and not _same_origin(base_url, self.config.base_url):
+                raise ValueError("更换 Base URL 测试连接时请填写新服务的 API Key（不会将已保存密钥发送到其他域名）")
             raise ValueError("请先填写 API Key")
 
         headers = {"Content-Type": "application/json"}

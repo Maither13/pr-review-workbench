@@ -21,6 +21,27 @@ from app.sandbox.patch_utils import PatchApplyError, PatchValidationError, apply
 LogCallback = Callable[[str, str], Awaitable[None]]
 DockerClientFactory = Callable[[], Any]
 
+_IGNORED_COPY_PATTERNS = (
+    ".git",
+    "__pycache__",
+    ".venv",
+    ".pylibs",
+    ".pytest_cache",
+    "node_modules",
+    "dist",
+    "target",
+)
+
+# Container-side Python helper: copies /src into /tmp/work while filtering heavy/unrelated directories.
+_CONTAINER_COPY_HELPER = """
+import pathlib, shutil
+
+ignore = shutil.ignore_patterns(".git", "__pycache__", ".venv", ".pylibs", ".pytest_cache", "node_modules", "dist", "target")
+shutil.copytree(pathlib.Path("/src"), pathlib.Path("/tmp/work"), dirs_exist_ok=True, ignore=ignore)
+""".strip()
+
+_CONTAINER_COPY_HELPER_B64 = base64.b64encode(_CONTAINER_COPY_HELPER.encode("utf-8")).decode("ascii")
+
 # Container-side Python helper: decodes PATCH_B64, tries git apply, and falls back to drift-tolerant hunk patching.
 _CONTAINER_PATCH_HELPER = """
 import base64, os, pathlib, re, subprocess, sys
@@ -238,7 +259,7 @@ class LocalTempSandboxRunner:
             shutil.copytree(
                 repo_path,
                 work_dir,
-                ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv", ".pytest_cache", "node_modules"),
+                ignore=shutil.ignore_patterns(*_IGNORED_COPY_PATTERNS),
             )
             await _emit(f"[sandbox:{container_id}] isolated temp copy ready ({repo_path.name})")
 
@@ -401,7 +422,11 @@ class DockerSandboxRunner:
         started = time.perf_counter()
         exec_id = f"exec_{uuid.uuid4().hex[:8]}"
 
-        env: dict[str, str] = {"PYTHONDONTWRITEBYTECODE": "1"}
+        env: dict[str, str] = {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "COPY_HELPER_B64": _CONTAINER_COPY_HELPER_B64,
+        }
+        copy_cmd = "python -c \"import base64,os; exec(base64.b64decode(os.environ['COPY_HELPER_B64']).decode('utf-8'))\""
         if proposed_patch.strip():
             from app.sandbox.patch_utils import validate_unified_patch
 
@@ -431,12 +456,12 @@ class DockerSandboxRunner:
             env["PATCH_B64"] = base64.b64encode(normalized_patch.encode("utf-8")).decode("ascii")
             env["PATCH_HELPER_B64"] = _CONTAINER_PATCH_HELPER_B64
             shell_cmd = (
-                "cp -r /src/. /tmp/work && cd /tmp/work && "
+                f"{copy_cmd} && cd /tmp/work && "
                 "python -c \"import base64,os; exec(base64.b64decode(os.environ['PATCH_HELPER_B64']).decode('utf-8'))\" && "
                 "python -m pytest -q"
             )
         else:
-            shell_cmd = "cp -r /src/. /tmp/work && cd /tmp/work && python -m pytest -q"
+            shell_cmd = f"{copy_cmd} && cd /tmp/work && python -m pytest -q"
 
         client = self._create_client()
         container = None
@@ -466,7 +491,7 @@ class DockerSandboxRunner:
                 pids_limit=self.pids_limit,
                 cap_drop=["ALL"],
                 security_opt=["no-new-privileges:true"],
-                tmpfs={"/tmp": "rw,nosuid,nodev,size=64m"},
+                tmpfs={"/tmp": "rw,nosuid,nodev,size=128m"},
                 volumes={str(repo_path.resolve()): {"bind": "/src", "mode": "ro"}},
                 environment=env,
             )

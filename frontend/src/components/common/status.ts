@@ -10,16 +10,6 @@ export const STATUS_LABEL: Record<RunStatus, string> = {
   failed: "失败",
 };
 
-export const STATUS_BADGE: Record<RunStatus, string> = {
-  queued: "bg-transparent text-zinc-400 border-zinc-700",
-  running: "bg-transparent text-zinc-200 border-zinc-600",
-  awaiting_approval: "bg-transparent text-amber-300 border-zinc-600",
-  completed: "bg-transparent text-emerald-300 border-zinc-600",
-  rejected: "bg-transparent text-rose-300 border-zinc-600",
-  circuit_broken: "bg-transparent text-orange-300 border-zinc-600",
-  failed: "bg-transparent text-red-300 border-zinc-600",
-};
-
 export const RUN_DOT: Record<RunStatus, string> = {
   queued: "bg-zinc-400",
   running: "bg-zinc-200 animate-pulse",

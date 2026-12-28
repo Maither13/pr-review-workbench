@@ -1,0 +1,8 @@
+{
+  "id": "16_log_redactor",
+  "category": "security",
+  "difficulty": "medium",
+  "title": "Non-greedy multi-secret redaction & case-insensitive Bearer token",
+  "module": "log_redactor.py",
+  "test": "test_log_redactor.py"
+}

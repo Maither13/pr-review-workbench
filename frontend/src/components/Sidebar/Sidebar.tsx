@@ -81,7 +81,7 @@ export function Sidebar() {
                     <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">{run.repo_path}</div>
                     <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
                       <span>{STATUS_LABEL[run.status]}</span>
-                      <span className="font-mono text-zinc-600">{shortTime(run.created_at)}</span>
+                      <span className="font-mono text-zinc-500">{shortTime(run.created_at)}</span>
                     </div>
                   </button>
                 );
@@ -96,7 +96,7 @@ export function Sidebar() {
             <div className="flex items-center justify-between px-3.5 pb-1.5 pt-3 text-[11px] font-medium text-zinc-500">
               <span>变更文件</span>
               {view.changedFiles.length > 0 && (
-                <span className="font-mono text-zinc-600">{view.changedFiles.length}</span>
+                <span className="font-mono text-zinc-500">{view.changedFiles.length}</span>
               )}
             </div>
 

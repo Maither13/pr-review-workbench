@@ -1,3 +1,4 @@
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command};
 use std::sync::Mutex;
@@ -13,12 +14,34 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct SidecarState(Mutex<Option<Child>>);
 
+/// Confirm that our own FastAPI backend (not an unrelated process on :8000) is serving /health.
 fn backend_already_listening() -> bool {
     let addr: SocketAddr = match BACKEND_ADDR.parse() {
         Ok(a) => a,
         Err(_) => return false,
     };
-    TcpStream::connect_timeout(&addr, Duration::from_millis(180)).is_ok()
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+
+    let req = format!(
+        "GET /health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        BACKEND_ADDR
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+
+    let mut buf = [0u8; 1024];
+    let n = match stream.read(&mut buf) {
+        Ok(n) if n > 0 => n,
+        _ => return false,
+    };
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    resp.starts_with("HTTP/1.") && resp.contains("200") && resp.contains("sandbox_mode")
 }
 
 fn spawn_backend_sidecar() -> Option<Child> {

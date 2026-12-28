@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { RunStatus, TimelineEvent } from "../../api/types";
 import { isTerminalStatus, type RunView } from "../../stores/useRunStore";
+import { InlineCodeText } from "../common/InlineCodeText";
 import { NODE_LABEL, NODE_STATUS_LABEL, NODE_STATUS_TEXT, STATUS_LABEL } from "../common/status";
 
 /** 供抽屉页签计数与时间线共用，避免“显示 12 条但只画了 11 条”的不一致。 */
@@ -72,11 +73,11 @@ export function RunTimeline({ view }: { view: RunView }) {
                         {NODE_STATUS_LABEL[evt.status] ?? STATUS_LABEL[evt.status as RunStatus] ?? evt.status}
                       </span>
                     )}
-                    <span className="font-mono text-zinc-600">{evt.timestamp}</span>
+                    <span className="font-mono text-zinc-500">{evt.timestamp}</span>
                   </span>
                 </div>
                 <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-400">
-                  {evt.summary}
+                  <InlineCodeText text={evt.summary} />
                 </p>
               </li>
             );

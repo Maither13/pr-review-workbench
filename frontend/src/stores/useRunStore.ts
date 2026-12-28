@@ -205,7 +205,7 @@ interface WorkbenchStore {
   notice: string | null;
 
   setMode: (mode: WorkbenchMode) => void;
-  checkBackendAndInit: () => Promise<void>;
+  checkBackendAndInit: (opts?: { silentFallback?: boolean }) => Promise<boolean>;
   refreshRuns: (silent?: boolean) => Promise<void>;
   selectRun: (threadId: string) => Promise<void>;
   startRun: (repoPath: string, prId: string, options: RunOptions) => Promise<void>;
@@ -230,6 +230,24 @@ interface WorkbenchStore {
 
 export const useRunStore = create<WorkbenchStore>((set, get) => {
   const syncTimers = new Map<string, number>();
+  const followupTimers = new Set<number>();
+
+  const clearAllSyncTimers = () => {
+    for (const timer of syncTimers.values()) window.clearTimeout(timer);
+    syncTimers.clear();
+    for (const timer of followupTimers) window.clearTimeout(timer);
+    followupTimers.clear();
+  };
+
+  const scheduleFollowupSync = (threadId: string, delay: number) => {
+    const id = window.setTimeout(() => {
+      followupTimers.delete(id);
+      if (get().mode === "live" && get().activeThreadId === threadId) {
+        void syncDetail(threadId);
+      }
+    }, delay);
+    followupTimers.add(id);
+  };
 
   /** Patch a run view by thread id (works for background threads too) and mirror key fields into the run list. */
   const patchView = (
@@ -470,7 +488,7 @@ export const useRunStore = create<WorkbenchStore>((set, get) => {
         // Pull immediately so the approval card gets the latest execution list without flashing stale "未通过".
         void syncDetail(threadId);
         scheduleSync(threadId);
-        window.setTimeout(() => void syncDetail(threadId), 900);
+        scheduleFollowupSync(threadId, 900);
       },
       onRunFinished: (data) => {
         const status = (data.status as RunStatus) || "completed";
@@ -628,6 +646,7 @@ export const useRunStore = create<WorkbenchStore>((set, get) => {
 
     setMode: (mode) => {
       clearStream();
+      clearAllSyncTimers();
       clearAllMockTimers();
       set({
         mode,
@@ -647,22 +666,29 @@ export const useRunStore = create<WorkbenchStore>((set, get) => {
       if (mode === "live") void get().refreshRuns();
     },
 
-    checkBackendAndInit: async () => {
+    checkBackendAndInit: async (opts) => {
+      const silentFallback = opts?.silentFallback ?? false;
       try {
         const health = await apiClient.health();
         set({
           backendHealthy: true,
-          backendInfo: `LLM: ${health.llm_provider} · Sandbox: ${health.sandbox_mode}`,
+          backendInfo: `LLM: ${health.llm_provider}${health.llm_model ? ` (${health.llm_model})` : ""} · Sandbox: ${health.sandbox_mode}${health.sandbox_mode === "docker" && health.sandbox_image ? ` (${health.sandbox_image})` : ""}`,
           mode: "live",
+          notice: null,
         });
         await get().refreshRuns();
+        return true;
       } catch {
+        if (silentFallback) {
+          return false;
+        }
         set({
           backendHealthy: false,
           backendInfo: null,
           mode: "mock",
           notice: "未检测到后端（:8000），已切换到演示数据",
         });
+        return false;
       }
     },
 
@@ -694,6 +720,7 @@ export const useRunStore = create<WorkbenchStore>((set, get) => {
       }
 
       clearStream();
+      clearAllSyncTimers();
       const summary = get().runs.find((r) => r.thread_id === threadId);
       const view = createRunView({
         threadId,
@@ -800,7 +827,7 @@ export const useRunStore = create<WorkbenchStore>((set, get) => {
             approval_id: pending.approval_id,
             decision,
             feedback,
-            apply_patch: decision === "approve" && applyPatch ? true : undefined,
+            apply_patch: decision === "approve" ? applyPatch : undefined,
           });
           patchView(activeThreadId, { pendingApproval: null, status: "running" });
           set({
@@ -1048,13 +1075,17 @@ export const useRunStore = create<WorkbenchStore>((set, get) => {
       set({ filePreviewLoading: true });
       try {
         const res = await apiClient.readRepoFile(activeThreadId, path);
-        if (get().selectedFile === path) {
+        if (get().selectedFile === path && get().activeThreadId === activeThreadId) {
           set({ filePreview: { path: res.path, content: res.content, truncated: res.truncated } });
         }
       } catch (err) {
-        set({ filePreview: null, errorMessage: errText(err, `读取 ${path} 失败`) });
+        if (get().selectedFile === path && get().activeThreadId === activeThreadId) {
+          set({ filePreview: null, errorMessage: errText(err, `读取 ${path} 失败`) });
+        }
       } finally {
-        set({ filePreviewLoading: false });
+        if (get().selectedFile === path && get().activeThreadId === activeThreadId) {
+          set({ filePreviewLoading: false });
+        }
       }
     },
 

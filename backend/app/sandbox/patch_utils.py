@@ -34,6 +34,20 @@ def _normalize_diff_path(raw: str) -> str:
     return cleaned.replace("\\", "/")
 
 
+_TEST_CONFIG_FILES = frozenset(
+    {
+        "pyproject.toml",
+        "pytest.ini",
+        "setup.cfg",
+        "tox.ini",
+        "sitecustomize.py",
+        "usercustomize.py",
+        ".coveragerc",
+        "setup.py",
+    }
+)
+
+
 def _is_test_file(rel_path: str) -> bool:
     p = Path(rel_path)
     parts = {part.lower() for part in p.parts}
@@ -44,6 +58,8 @@ def _is_test_file(rel_path: str) -> bool:
         or name.startswith("test_")
         or name.endswith("_test.py")
         or name == "conftest.py"
+        or name in _TEST_CONFIG_FILES
+        or name.endswith(".pth")
     )
 
 
@@ -61,20 +77,34 @@ def _validate_rel_path(rel_path: str, *, forbid_test_modification: bool) -> None
         )
 
 
-def _parse_file_patches(patch_diff: str) -> list[_FilePatch]:
+def _parse_file_patches(patch_diff: str) -> tuple[list[_FilePatch], list[str]]:
     file_patches: list[_FilePatch] = []
+    referenced_paths: list[str] = []
     current_file: _FilePatch | None = None
     current_hunk: _Hunk | None = None
 
     for line in patch_diff.splitlines():
         if line.startswith("diff --git "):
             current_hunk = None
+            parts = line.split()
+            if len(parts) >= 4:
+                referenced_paths.append(_normalize_diff_path(parts[2]))
+                referenced_paths.append(_normalize_diff_path(parts[3]))
+            continue
+        if line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            current_hunk = None
+            raw_path = line.split(" ", 2)[2]
+            referenced_paths.append(_normalize_diff_path(raw_path))
             continue
         if line.startswith("--- "):
             current_hunk = None
+            src_path = _normalize_diff_path(line[4:])
+            if src_path and src_path != "/dev/null":
+                referenced_paths.append(src_path)
             continue
         if line.startswith("+++ "):
             rel_path = _normalize_diff_path(line[4:])
+            referenced_paths.append(rel_path)
             current_file = _FilePatch(rel_path=rel_path, hunks=[])
             file_patches.append(current_file)
             current_hunk = None
@@ -94,7 +124,7 @@ def _parse_file_patches(patch_diff: str) -> list[_FilePatch]:
             elif line.startswith("\\ No newline"):
                 continue
 
-    return file_patches
+    return file_patches, referenced_paths
 
 
 def validate_unified_patch(
@@ -109,7 +139,10 @@ def validate_unified_patch(
     if len(patch_diff.encode("utf-8")) > max_patch_bytes:
         raise PatchValidationError(f"Proposed patch exceeds size limit ({max_patch_bytes} bytes).")
 
-    patches = _parse_file_patches(patch_diff)
+    patches, referenced_paths = _parse_file_patches(patch_diff)
+    for ref_path in referenced_paths:
+        _validate_rel_path(ref_path, forbid_test_modification=forbid_test_modification)
+
     if not patches:
         raise PatchValidationError("Patch contains no valid +++ file headers.")
 
@@ -179,7 +212,7 @@ def apply_unified_patch_to_dir(
         forbid_test_modification=forbid_test_modification,
     )
     resolved_root = repo_dir.resolve()
-    patches = _parse_file_patches(patch_diff)
+    patches, _ = _parse_file_patches(patch_diff)
 
     for file_patch in patches:
         target = (resolved_root / file_patch.rel_path).resolve()

@@ -10,7 +10,7 @@ services:
     image: redis:7-alpine
     ports:
       - "6379:6379"
-    profiles: ["infra"]
+    profiles: ["infra", "full"]
 
   backend:
     build:
@@ -18,15 +18,26 @@ services:
       dockerfile: Dockerfile.backend
     ports:
       - "8000:8000"
+    depends_on:
+      - redis
     environment:
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
-      SANDBOX_MODE: ${SANDBOX_MODE:-mock}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      SANDBOX_MODE: ${SANDBOX_MODE:-local}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-pr-workbench-sandbox:latest}
+      AUTO_APPLY_ON_APPROVE: ${AUTO_APPLY_ON_APPROVE:-false}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DATABASE_PATH: /app/data/workbench.db
       CHECKPOINT_DB_PATH: /app/data/checkpoints.db
+      LOG_ARCHIVE_DIR: /app/data/sandbox_logs
       WORKSPACE_ROOT: /workspace
     volumes:
       - ./evals:/workspace/evals:ro
       - backend_data:/app/data
+      # Uncomment below to enable Docker-in-Docker sandbox containers from inside the backend container:
+      # - /var/run/docker.sock:/var/run/docker.sock
     profiles: ["full"]
 
 volumes:

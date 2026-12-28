@@ -1,0 +1,8 @@
+{
+  "id": "04_semver_comparator",
+  "category": "parsing",
+  "difficulty": "medium",
+  "title": "SemVer numeric ordering and prerelease precedence",
+  "module": "semver_util.py",
+  "test": "test_semver_util.py"
+}

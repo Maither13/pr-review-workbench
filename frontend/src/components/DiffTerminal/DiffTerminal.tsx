@@ -2,6 +2,7 @@ import { Loader2 } from "lucide-react";
 import { useActiveView, useRunStore, type BottomTab } from "../../stores/useRunStore";
 import { CodeViewer } from "../common/CodeViewer";
 import { DiffViewer } from "../common/DiffViewer";
+import { InlineCodeText } from "../common/InlineCodeText";
 import { NewRunForm } from "../common/NewRunForm";
 import { SEVERITY_BADGE, SEVERITY_LABEL } from "../common/status";
 import { ExecutionsList } from "./ExecutionsList";
@@ -71,7 +72,7 @@ export function DiffTerminal() {
   };
 
   const rightInfo: Record<BottomTab, string> = {
-    patch: view.patchSummary || "",
+    patch: view.proposedPatch ? `已生成补丁` : "",
     raw: view.diffHash ? `diff ${view.diffHash.slice(0, 10)}${view.cacheHit ? " · 缓存" : ""}` : "",
     source: selectedFile ?? "",
     terminal: "实时输出",
@@ -141,18 +142,26 @@ export function DiffTerminal() {
                         <span className={`font-medium ${SEVERITY_BADGE[issue.severity]}`}>
                           {SEVERITY_LABEL[issue.severity]}风险
                         </span>
-                        <span className="font-medium text-zinc-100">{issue.title}</span>
-                        <span className="ml-auto font-mono text-[11px] text-zinc-500">
+                        <span className="font-medium text-zinc-100">
+                          <InlineCodeText text={issue.title} />
+                        </span>
+                        <span className="ml-auto font-mono text-[11px] text-zinc-400">
                           {issue.file_path}:{issue.line}
                         </span>
                       </div>
-                      <p className="mt-1 text-xs leading-relaxed text-zinc-400">{issue.suggestion}</p>
+                      <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                        <InlineCodeText text={issue.suggestion} />
+                      </p>
                     </button>
                   ))}
                 </div>
               )}
 
-              <DiffViewer diff={view.proposedPatch} emptyText="还没有生成补丁。测试失败后，会自动在这里给出修改。" />
+              <DiffViewer
+                diff={view.proposedPatch}
+                summary={view.patchSummary || undefined}
+                emptyText="还没有生成补丁。测试失败后，会自动在这里给出修改。"
+              />
             </div>
           </div>
         )}

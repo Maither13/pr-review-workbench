@@ -1,0 +1,8 @@
+{
+  "id": "17_circuit_breaker_fsm",
+  "category": "reliability",
+  "difficulty": "medium",
+  "title": "Circuit breaker half-open recovery & failure counter reset",
+  "module": "breaker_fsm.py",
+  "test": "test_breaker_fsm.py"
+}

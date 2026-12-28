@@ -23,7 +23,7 @@ from app.api.schemas import (
 )
 from app.db.repository import WorkbenchRepository
 from app.graph.state import PRGraphState
-from app.mcp_tools.git_server import PathTraversalError, SafeRepoToolBox
+from app.mcp_tools.git_server import SafeRepoToolBox
 from app.services.event_bus import EventBus
 
 _FORKABLE_NODES = frozenset({"diff_planner", "code_reviewer", "sandbox_runner", "self_healing_fixer"})
@@ -51,6 +51,11 @@ class RunManager:
         self._tasks: set[asyncio.Task[Any]] = set()
 
     def create_and_start_run(self, req: CreateRunRequest) -> RunSummary:
+        if self.toolbox is not None:
+            target_repo = self.toolbox.resolve_safe_path(req.repo_path)
+            if not target_repo.is_dir():
+                raise FileNotFoundError(f"Repository directory not found: {req.repo_path}")
+
         run_id = f"run_{uuid.uuid4().hex[:8]}"
         thread_id = f"thr_{uuid.uuid4().hex[:8]}"
         summary = self.repo.create_run(
@@ -125,6 +130,11 @@ class RunManager:
                 "max_retries": max_retries,
                 "instruction_override": req.instruction_override or restored.instruction_override,
                 "circuit_breaker_reason": None,
+                "error_hashes": [],
+                "patch_validation_error": None,
+                "patch_applied": False,
+                "applied_files": [],
+                "revise_count": 0,
                 "approval_id": None,
                 "approval_decision": None,
                 "approval_feedback": "",
@@ -299,7 +309,9 @@ class RunManager:
                     thread_id=thread_id,
                     status="running",
                     token_used=int(state_dict.get("token_used", 0)),
+                    token_budget=int(state_dict["token_budget"]) if "token_budget" in state_dict else None,
                     retry_count=int(state_dict.get("retry_count", 0)),
+                    max_retries=int(state_dict["max_retries"]) if "max_retries" in state_dict else None,
                     state_payload=state_dict,
                 )
 
@@ -324,7 +336,9 @@ class RunManager:
                     thread_id=thread_id,
                     status="awaiting_approval",
                     token_used=int(final_state.get("token_used", 0)),
+                    token_budget=int(final_state["token_budget"]) if "token_budget" in final_state else None,
                     retry_count=int(final_state.get("retry_count", 0)),
+                    max_retries=int(final_state["max_retries"]) if "max_retries" in final_state else None,
                     state_payload=final_state,
                 )
                 return
@@ -335,7 +349,9 @@ class RunManager:
                 thread_id=thread_id,
                 status=final_status,
                 token_used=int(final_state.get("token_used", 0)),
+                token_budget=int(final_state["token_budget"]) if "token_budget" in final_state else None,
                 retry_count=int(final_state.get("retry_count", 0)),
+                max_retries=int(final_state["max_retries"]) if "max_retries" in final_state else None,
                 state_payload=final_state,
                 final_report=final_report,
             )

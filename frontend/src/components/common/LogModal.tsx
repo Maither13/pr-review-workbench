@@ -1,47 +1,77 @@
-import { useEffect } from "react";
+import { useEffect, useId, useRef } from "react";
 import { Copy, Loader2, X } from "lucide-react";
 import { useRunStore } from "../../stores/useRunStore";
 
 export function LogModal() {
   const logModal = useRunStore((s) => s.logModal);
   const closeLogModal = useRunStore((s) => s.closeLogModal);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
 
   useEffect(() => {
-    if (!logModal.open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeLogModal();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [logModal.open, closeLogModal]);
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (logModal.open) {
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [logModal.open]);
 
-  if (!logModal.open) return null;
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
+
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) dialog.close();
+    };
+    dialog.addEventListener("pointerdown", onDown);
+    dialog.addEventListener("pointerup", onUp);
+    return () => {
+      dialog.removeEventListener("pointerdown", onDown);
+      dialog.removeEventListener("pointerup", onUp);
+    };
+  }, []);
+
+  const handleClose = () => {
+    const dialog = dialogRef.current;
+    if (dialog) dialog.returnValue = "";
+    closeLogModal();
+  };
+
   const { data, loading, error, execId } = logModal;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-6"
-      onClick={closeLogModal}
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: "any" } as Record<string, string>)}
+      aria-labelledby={titleId}
+      onClose={handleClose}
+      className="wb-dialog wb-dialog-wide"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="完整沙箱日志"
-        className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[var(--wb-drawer)] shadow-[0_24px_64px_rgba(0,0,0,0.65)]"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="flex max-h-[82vh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[var(--wb-drawer)] shadow-[0_24px_64px_rgba(0,0,0,0.65)]">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-5 py-3 text-xs">
           <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <span className="font-medium text-zinc-100">完整日志</span>
-            <span className="font-mono text-[11px] text-zinc-500">{execId}</span>
+            <span id={titleId} className="font-medium text-zinc-100">
+              完整日志
+            </span>
+            <span className="font-mono text-[11px] text-zinc-400">{execId}</span>
             {data && (
               <>
                 <span className={data.exit_code === 0 ? "text-emerald-300" : "text-rose-300"}>
                   {data.exit_code === 0 ? "通过" : "失败"}
-                  <span className="ml-1 font-mono text-[11px] text-zinc-600">exit {data.exit_code}</span>
+                  <span className="ml-1 font-mono text-[11px] text-zinc-400">exit {data.exit_code}</span>
                 </span>
-                <span className="text-[11px] text-zinc-500">{(data.duration_ms / 1000).toFixed(1)} s</span>
-                <span className="font-mono text-[11px] text-zinc-600">{data.container_id}</span>
+                <span className="text-[11px] text-zinc-400">{(data.duration_ms / 1000).toFixed(1)} s</span>
+                <span className="font-mono text-[11px] text-zinc-400">{data.container_id}</span>
                 <span
                   className={`text-[11px] ${data.from_archive ? "text-zinc-400" : "text-amber-300"}`}
                   title={data.from_archive ? "来自服务端全量归档" : "归档不可用，仅显示裁剪后的摘要"}
@@ -67,7 +97,7 @@ export function LogModal() {
               type="button"
               aria-label="关闭"
               title="关闭 (Esc)"
-              onClick={closeLogModal}
+              onClick={handleClose}
               className="rounded p-1.5 text-zinc-400 transition-colors hover:bg-[#232323] hover:text-zinc-200"
             >
               <X className="h-4 w-4" />
@@ -89,6 +119,6 @@ export function LogModal() {
           )}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

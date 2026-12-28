@@ -1,0 +1,8 @@
+{
+  "id": "15_cron_range_expander",
+  "category": "parsing",
+  "difficulty": "hard",
+  "title": "Cron field expander for ranges, steps, wildcards & bounds",
+  "module": "cron_field.py",
+  "test": "test_cron_field.py"
+}

@@ -1,0 +1,8 @@
+{
+  "id": "14_dag_cycle_detector",
+  "category": "algorithms",
+  "difficulty": "hard",
+  "title": "DAG cycle detection confuses diamond shared nodes with cycles",
+  "module": "dag_check.py",
+  "test": "test_dag_check.py"
+}

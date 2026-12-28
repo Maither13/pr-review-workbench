@@ -10,8 +10,8 @@
   --wb-hairline: rgba(255, 255, 255, 0.07);
   --wb-hairline-strong: rgba(255, 255, 255, 0.14);
   --wb-text: #ececef;
-  --wb-text-muted: #9898a3;
-  --wb-text-subtle: #686872;
+  --wb-text-muted: #a1a1ad;
+  --wb-text-subtle: #848491;
 }
 
 * {
@@ -91,6 +91,11 @@ dialog.wb-dialog {
   border: none;
   max-width: min(500px, calc(100vw - 2rem));
   width: 100%;
+}
+
+dialog.wb-dialog.wb-dialog-wide {
+  max-width: min(1024px, calc(100vw - 3rem));
+  max-height: calc(100vh - 3rem);
 }
 
 dialog.wb-dialog:modal {

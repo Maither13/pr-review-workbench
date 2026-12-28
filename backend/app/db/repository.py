@@ -67,7 +67,9 @@ class WorkbenchRepository:
         thread_id: str,
         status: RunStatus,
         token_used: int | None = None,
+        token_budget: int | None = None,
         retry_count: int | None = None,
+        max_retries: int | None = None,
         state_payload: dict[str, Any] | None = None,
         final_report: str | None = None,
     ) -> None:
@@ -78,9 +80,15 @@ class WorkbenchRepository:
         if token_used is not None:
             updates.append("token_used = ?")
             params.append(token_used)
+        if token_budget is not None:
+            updates.append("token_budget = ?")
+            params.append(token_budget)
         if retry_count is not None:
             updates.append("retry_count = ?")
             params.append(retry_count)
+        if max_retries is not None:
+            updates.append("max_retries = ?")
+            params.append(max_retries)
         if state_payload is not None:
             updates.append("state_json = ?")
             params.append(json.dumps(state_payload, ensure_ascii=False))

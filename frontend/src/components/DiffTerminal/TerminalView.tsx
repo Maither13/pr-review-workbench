@@ -43,7 +43,7 @@ export function TerminalView({ lines }: { lines: TerminalLine[] }) {
                 </div>
               )}
               <div className={`flex gap-2.5 ${LEVEL_TONE[item.level]}`}>
-                <span className="shrink-0 select-none text-[11px] text-zinc-600">{item.timestamp}</span>
+                <span className="shrink-0 select-none text-[11px] text-zinc-500">{item.timestamp}</span>
                 <span className="whitespace-pre-wrap break-all">{item.line || " "}</span>
               </div>
             </div>

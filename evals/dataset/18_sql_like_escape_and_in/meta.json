@@ -1,0 +1,8 @@
+{
+  "id": "18_sql_like_escape_and_in",
+  "category": "security",
+  "difficulty": "medium",
+  "title": "SQL LIKE wildcard escaping & empty IN-clause guard",
+  "module": "query_builder.py",
+  "test": "test_query_builder.py"
+}

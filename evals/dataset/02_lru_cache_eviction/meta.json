@@ -1,0 +1,8 @@
+{
+  "id": "02_lru_cache_eviction",
+  "category": "data_structures",
+  "difficulty": "medium",
+  "title": "LRU cache recency refresh on get and overwrite",
+  "module": "lru_cache.py",
+  "test": "test_lru_cache.py"
+}

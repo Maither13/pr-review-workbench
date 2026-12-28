@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { WrapText } from "lucide-react";
+import { InlineCodeText } from "./InlineCodeText";
 
 type RowKind = "file" | "hunk" | "add" | "del" | "ctx" | "meta";
 
@@ -77,12 +79,21 @@ const ROW_TONE: Record<"add" | "del" | "ctx", string> = {
 
 const ROW_SIGN: Record<"add" | "del" | "ctx", string> = { add: "+", del: "-", ctx: " " };
 
-export function DiffViewer({ diff, emptyText }: { diff: string; emptyText: string }) {
+export function DiffViewer({
+  diff,
+  emptyText,
+  summary,
+}: {
+  diff: string;
+  emptyText: string;
+  summary?: string;
+}) {
   const rows = useMemo(() => parseUnifiedDiff(diff), [diff]);
+  const [softWrap, setSoftWrap] = useState(false);
 
   if (!diff.trim()) {
     return (
-      <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-white/[0.08] px-4 text-center text-xs text-zinc-500">
+      <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-white/[0.08] px-4 text-center text-xs text-zinc-400">
         {emptyText}
       </div>
     );
@@ -91,51 +102,78 @@ export function DiffViewer({ diff, emptyText }: { diff: string; emptyText: strin
   const visible = rows.slice(0, MAX_ROWS);
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-white/[0.07] bg-[var(--wb-code)] font-mono text-xs leading-6">
-      {visible.map((row) => {
-        if (row.kind === "file") {
+    <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[var(--wb-code)] font-mono text-xs leading-6">
+      <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] bg-white/[0.02] px-4 py-1.5 font-sans text-[11px] text-zinc-400">
+        <span className="min-w-0 truncate">
+          {summary ? <InlineCodeText text={summary} /> : "Unified Diff"}
+        </span>
+        <button
+          type="button"
+          aria-pressed={softWrap}
+          onClick={() => setSoftWrap((v) => !v)}
+          title={softWrap ? "切换为横向滚动" : "切换为自动换行"}
+          className={`flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 transition-colors ${
+            softWrap ? "bg-white/[0.1] text-zinc-100" : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+          }`}
+        >
+          <WrapText className="h-3 w-3" />
+          自动换行
+        </button>
+      </div>
+      <div className={softWrap ? "overflow-x-hidden" : "overflow-x-auto"}>
+        {visible.map((row) => {
+          if (row.kind === "file") {
+            return (
+              <div
+                key={row.key}
+                className="flex items-center justify-between border-y border-white/[0.06] bg-white/[0.03] px-4 py-2 text-zinc-200 first:border-t-0"
+              >
+                <span className="font-medium">{row.text}</span>
+                <span className="text-[11px]">
+                  <span className="text-emerald-400">+{row.adds ?? 0}</span>{" "}
+                  <span className="text-rose-400">-{row.dels ?? 0}</span>
+                </span>
+              </div>
+            );
+          }
+          if (row.kind === "hunk") {
+            return (
+              <div
+                key={row.key}
+                className={`${softWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"} bg-white/[0.02] px-4 py-0.5 text-[11px] text-zinc-400`}
+              >
+                {row.text}
+              </div>
+            );
+          }
+          if (row.kind === "meta") {
+            return (
+              <div
+                key={row.key}
+                className={`${softWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"} px-3 italic text-zinc-400`}
+              >
+                {row.text || " "}
+              </div>
+            );
+          }
           return (
-            <div
-              key={row.key}
-              className="flex items-center justify-between border-y border-white/[0.06] bg-white/[0.03] px-4 py-2 text-zinc-200 first:border-t-0"
-            >
-              <span className="font-medium">{row.text}</span>
-              <span className="text-[11px]">
-                <span className="text-emerald-400">+{row.adds ?? 0}</span>{" "}
-                <span className="text-rose-400">-{row.dels ?? 0}</span>
+            <div key={row.key} className={`flex ${softWrap ? "min-w-0" : "min-w-max"} ${ROW_TONE[row.kind]}`}>
+              <span className="w-10 shrink-0 select-none pr-2 text-right text-[11px] text-zinc-500">
+                {row.oldNo ?? ""}
+              </span>
+              <span className="w-10 shrink-0 select-none pr-2 text-right text-[11px] text-zinc-500">
+                {row.newNo ?? ""}
+              </span>
+              <span className="w-4 shrink-0 select-none text-center opacity-75">{ROW_SIGN[row.kind]}</span>
+              <span className={`${softWrap ? "min-w-0 flex-1 whitespace-pre-wrap break-all" : "whitespace-pre"} pr-6`}>
+                {row.text || " "}
               </span>
             </div>
           );
-        }
-        if (row.kind === "hunk") {
-          return (
-            <div key={row.key} className="whitespace-pre bg-white/[0.02] px-4 py-0.5 text-[11px] text-zinc-500">
-              {row.text}
-            </div>
-          );
-        }
-        if (row.kind === "meta") {
-          return (
-            <div key={row.key} className="whitespace-pre px-3 italic text-zinc-500">
-              {row.text || " "}
-            </div>
-          );
-        }
-        return (
-          <div key={row.key} className={`flex min-w-max ${ROW_TONE[row.kind]}`}>
-            <span className="w-10 shrink-0 select-none pr-2 text-right text-[11px] text-zinc-600">
-              {row.oldNo ?? ""}
-            </span>
-            <span className="w-10 shrink-0 select-none pr-2 text-right text-[11px] text-zinc-600">
-              {row.newNo ?? ""}
-            </span>
-            <span className="w-4 shrink-0 select-none text-center opacity-70">{ROW_SIGN[row.kind]}</span>
-            <span className="whitespace-pre pr-6">{row.text || " "}</span>
-          </div>
-        );
-      })}
+        })}
+      </div>
       {rows.length > MAX_ROWS && (
-        <div className="border-t border-[#2a2a2a] px-3 py-2 text-[11px] text-zinc-500">
+        <div className="border-t border-[#2a2a2a] px-3 py-2 font-sans text-[11px] text-zinc-400">
           Diff 过长，仅渲染前 {MAX_ROWS} 行（共 {rows.length} 行）
         </div>
       )}
