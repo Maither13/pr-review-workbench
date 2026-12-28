@@ -7,7 +7,7 @@
 LangGraph 状态机 · FastAPI + SSE · Docker 零信任沙箱 · MCP 安全工具层 · React 19 & Tauri v2 一体化桌面端
 
 <p>
-  <img alt="Python >=3.11" src="https://img.shields.io/badge/Python-%3E%3D3.11%20(3.13%20verified)-18181b?style=flat-square&logo=python&logoColor=e4e4e7" />
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B%20(3.13)-18181b?style=flat-square&logo=python&logoColor=e4e4e7" />
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-SSE%20%2B%20Pydantic%20v2-18181b?style=flat-square&logo=fastapi&logoColor=34d399" />
   <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-SQLite%20Checkpointer-18181b?style=flat-square" />
   <img alt="React 19" src="https://img.shields.io/badge/React%2019-Tailwind%20v4-18181b?style=flat-square&logo=react&logoColor=e4e4e7" />
