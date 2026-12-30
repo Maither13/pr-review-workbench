@@ -25,7 +25,7 @@ jobs:
         run: pytest -q
 
   frontend:
-    name: Frontend (tsc + vite build)
+    name: Frontend (eslint + vitest + tsc + vite build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -42,5 +42,9 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Lint with ESLint
+        run: pnpm exec eslint src
+      - name: Unit tests with Vitest
+        run: pnpm exec vitest run
       - name: Typecheck and build
         run: pnpm exec tsc -b && pnpm exec vite build
