@@ -5,6 +5,7 @@ export type RunStatus =
   | "completed"
   | "rejected"
   | "circuit_broken"
+  | "cancelled"
   | "failed";
 
 export type RiskLevel = "high" | "medium" | "low";
@@ -37,6 +38,9 @@ export interface ReviewIssue {
 export interface CreateRunRequest {
   repo_path: string;
   pr_id: string;
+  diff_spec?: string;
+  github_pr_url?: string;
+  test_command?: string;
   token_budget: number;
   max_retries: number;
 }
@@ -79,6 +83,9 @@ export interface SandboxExecutionRecord {
 }
 
 export interface RunDetail extends RunSummary {
+  diff_spec?: string;
+  github_pr_url?: string;
+  test_command?: string;
   diff_hash: string;
   cache_hit: boolean;
   ast_contexts: string[];
@@ -89,6 +96,8 @@ export interface RunDetail extends RunSummary {
   patch_validation_error?: string | null;
   patch_applied?: boolean;
   applied_files?: string[];
+  github_review_posted?: boolean;
+  github_review_url?: string | null;
   final_report: string;
   circuit_breaker_reason?: string | null;
   pending_approval?: PendingApproval | null;
@@ -100,6 +109,7 @@ export interface ApprovalRequest {
   decision: ApprovalDecision;
   feedback: string;
   apply_patch?: boolean;
+  post_github_review?: boolean;
 }
 
 export interface ApprovalResponse {
@@ -107,6 +117,37 @@ export interface ApprovalResponse {
   approval_id: string;
   decision: ApprovalDecision;
   status: string;
+}
+
+export interface CancelRunResponse {
+  thread_id: string;
+  status: RunStatus;
+  message: string;
+}
+
+export interface DeleteRunResponse {
+  thread_id: string;
+  deleted: boolean;
+  removed_logs: number;
+}
+
+export interface WorkspaceEntry {
+  path: string;
+  label: string;
+  is_default: boolean;
+  is_git: boolean;
+  exists: boolean;
+}
+
+export interface WorkspaceListResponse {
+  default_root: string;
+  workspaces: WorkspaceEntry[];
+}
+
+export interface DemoResetResponse {
+  repo_path: string;
+  restored_files: string[];
+  message: string;
 }
 
 export interface ReplayRunRequest {
@@ -165,6 +206,7 @@ export interface CheckpointListResponse {
 
 export interface HealthResponse {
   status: string;
+  version?: string;
   llm_provider: string;
   llm_model?: string;
   sandbox_mode: string;
@@ -179,6 +221,9 @@ export interface LLMSettingsResponse {
   model: string;
   has_api_key: boolean;
   api_key_masked: string;
+  has_github_token?: boolean;
+  github_token_masked?: string;
+  secrets_encrypted?: boolean;
   source: "env" | "saved";
 }
 
@@ -188,6 +233,8 @@ export interface LLMSettingsUpdateRequest {
   model: string;
   api_key?: string;
   clear_api_key?: boolean;
+  github_token?: string;
+  clear_github_token?: boolean;
 }
 
 export interface LLMTestRequest {
@@ -222,6 +269,7 @@ export interface SandboxSettingsResponse {
   preset: SandboxPresetId;
   image: string;
   custom_image: string;
+  auto_build_deps_image?: boolean;
   docker_available: boolean;
   docker_version?: string | null;
   docker_error?: string | null;
@@ -233,6 +281,7 @@ export interface SandboxSettingsUpdateRequest {
   mode: SandboxModeType;
   preset: SandboxPresetId;
   custom_image?: string;
+  auto_build_deps_image?: boolean;
 }
 
 export interface TimelineEvent {

@@ -20,6 +20,7 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
   const [mode, setMode] = useState<SandboxModeType>("local");
   const [preset, setPreset] = useState<SandboxPresetId>("debian");
   const [customImage, setCustomImage] = useState("");
+  const [autoBuildDeps, setAutoBuildDeps] = useState(false);
   const [presets, setPresets] = useState<SandboxPresetInfo[]>([]);
   const [dockerAvailable, setDockerAvailable] = useState(false);
   const [dockerVersion, setDockerVersion] = useState<string | null>(null);
@@ -36,6 +37,7 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
       setMode(res.mode);
       setPreset(res.preset);
       setCustomImage(res.custom_image);
+      setAutoBuildDeps(Boolean(res.auto_build_deps_image));
       setPresets(res.presets);
       setDockerAvailable(res.docker_available);
       setDockerVersion(res.docker_version ?? null);
@@ -70,6 +72,7 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
         mode,
         preset,
         custom_image: preset === "custom" ? customImage.trim() : "",
+        auto_build_deps_image: autoBuildDeps,
       });
       setPresets(res.presets);
       setDockerAvailable(res.docker_available);
@@ -276,6 +279,23 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
             {activePreset.build_cmd}
           </code>
         </div>
+      )}
+
+      {mode === "docker" && (
+        <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs text-zinc-300">
+          <input
+            type="checkbox"
+            checked={autoBuildDeps}
+            onChange={(e) => setAutoBuildDeps(e.target.checked)}
+            className="mt-0.5 h-3.5 w-3.5 accent-zinc-200"
+          />
+          <span>
+            自动构建并缓存项目依赖镜像（<code className="font-mono text-[11px] text-zinc-200">prwb-deps:&lt;sha&gt;</code>）
+            <span className="mt-0.5 block text-[11px] text-zinc-500">
+              开启后若仓库存在 requirements.txt / pyproject.toml，仅在构建阶段联网安装一次，单测执行阶段仍保持严格断网只读隔离。
+            </span>
+          </span>
+        </label>
       )}
 
       {feedback && (

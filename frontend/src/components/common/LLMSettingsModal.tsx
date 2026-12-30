@@ -40,6 +40,7 @@ export function LLMSettingsModal() {
   const modelId = useId();
   const apiKeyId = useId();
   const apiKeyHintId = useId();
+  const ghTokenId = useId();
 
   const [activeTab, setActiveTab] = useState<"llm" | "sandbox">("llm");
   const [loading, setLoading] = useState(false);
@@ -54,6 +55,11 @@ export function LLMSettingsModal() {
   const [hasSavedKey, setHasSavedKey] = useState(false);
   const [maskedKey, setMaskedKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
+  const [githubToken, setGithubToken] = useState("");
+  const [hasSavedGhToken, setHasSavedGhToken] = useState(false);
+  const [maskedGhToken, setMaskedGhToken] = useState("");
+  const [clearGhToken, setClearGhToken] = useState(false);
+  const [secretsEncrypted, setSecretsEncrypted] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Sync React open state with native <dialog>.showModal() / .close()
@@ -98,6 +104,8 @@ export function LLMSettingsModal() {
     setApiKey("");
     setShowKey(false);
     setClearKey(false);
+    setGithubToken("");
+    setClearGhToken(false);
 
     if (backendHealthy === false) return;
     let cancelled = false;
@@ -111,6 +119,9 @@ export function LLMSettingsModal() {
         setModel(res.model);
         setHasSavedKey(res.has_api_key);
         setMaskedKey(res.api_key_masked);
+        setHasSavedGhToken(Boolean(res.has_github_token));
+        setMaskedGhToken(res.github_token_masked ?? "");
+        setSecretsEncrypted(Boolean(res.secrets_encrypted));
       })
       .catch((err) => {
         if (cancelled) return;
@@ -158,11 +169,18 @@ export function LLMSettingsModal() {
         model: model.trim(),
         api_key: clearKey ? undefined : apiKey.trim() || undefined,
         clear_api_key: clearKey,
+        github_token: clearGhToken ? undefined : githubToken.trim() || undefined,
+        clear_github_token: clearGhToken,
       });
       setHasSavedKey(res.has_api_key);
       setMaskedKey(res.api_key_masked);
+      setHasSavedGhToken(Boolean(res.has_github_token));
+      setMaskedGhToken(res.github_token_masked ?? "");
+      setSecretsEncrypted(Boolean(res.secrets_encrypted));
       setApiKey("");
       setClearKey(false);
+      setGithubToken("");
+      setClearGhToken(false);
       setFeedback({
         ok: true,
         text: res.provider === "openai_compatible" ? `已保存，当前使用 ${res.model}` : "已切换为模拟引擎",
@@ -196,8 +214,10 @@ export function LLMSettingsModal() {
             </h1>
             <p className="mt-0.5 text-xs text-zinc-500">
               {activeTab === "llm"
-                ? "配置保存在本地后端数据目录，界面仅显示脱敏尾号。"
-                : "切换沙箱执行模式与 Docker Linux 发行版预设。"}
+                ? secretsEncrypted
+                  ? "密钥已通过 Windows DPAPI 加密保存在本地，界面仅显示脱敏尾号。"
+                  : "配置保存在本地后端数据目录，界面仅显示脱敏尾号。"
+                : "切换沙箱执行模式、依赖缓存镜像与 Docker 发行版预设。"}
             </p>
           </div>
           <button
@@ -233,7 +253,7 @@ export function LLMSettingsModal() {
 
         {offline && (
           <div className="mb-4 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3.5 py-2.5 text-xs text-amber-200">
-            未检测到本地后端（:8000）。请先启动后端服务后再保存或检测设置。
+            未检测到本地后端服务。请先启动后端后再保存或检测设置。
           </div>
         )}
 
@@ -419,6 +439,51 @@ export function LLMSettingsModal() {
                 </div>
               </>
             )}
+
+            <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor={ghTokenId} className="text-xs text-zinc-400">
+                  GitHub Token（可选，用于私有 PR 拉取与评论回写）
+                </label>
+                {hasSavedGhToken && !clearGhToken && (
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="font-mono text-zinc-500">已保存 {maskedGhToken}</span>
+                    <button
+                      type="button"
+                      onClick={() => setClearGhToken(true)}
+                      className="text-zinc-500 underline-offset-2 hover:text-rose-300 hover:underline"
+                    >
+                      清除
+                    </button>
+                  </div>
+                )}
+                {clearGhToken && (
+                  <button
+                    type="button"
+                    onClick={() => setClearGhToken(false)}
+                    className="text-[11px] text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+                  >
+                    保留原 Token
+                  </button>
+                )}
+              </div>
+              <input
+                id={ghTokenId}
+                name="github_token"
+                type="password"
+                value={githubToken}
+                onChange={(e) => {
+                  setGithubToken(e.target.value);
+                  if (clearGhToken && e.target.value) setClearGhToken(false);
+                }}
+                autoComplete="new-password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder={hasSavedGhToken && !clearGhToken ? "留空保持不变" : "ghp_... 或 github_pat_..."}
+                className={inputCls}
+              />
+            </div>
 
             {feedback && (
               <div

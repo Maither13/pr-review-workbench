@@ -10,12 +10,14 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
   const setBottomTab = useRunStore((s) => s.setBottomTab);
   const [feedback, setFeedback] = useState("");
   const [applyPatch, setApplyPatch] = useState(false);
+  const [postGithubReview, setPostGithubReview] = useState(false);
 
   const pending = view.pendingApproval;
   if (!pending) return null;
 
   const breakerReason = pending.circuit_breaker_reason ?? view.circuitBreakerReason;
   const hasPatch = pending.patch_diff.trim().length > 0 && !pending.patch_diff.trim().startsWith("#");
+  const hasGithubPr = Boolean(view.githubPrUrl?.trim());
   const reviseDisabled = isSubmitting || feedback.trim().length === 0;
   const sandboxStatus = view.nodeStates.sandbox_runner.status;
   const lastExec = view.executions[view.executions.length - 1];
@@ -33,7 +35,12 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
     testStatus === "通过" ? "text-emerald-300" : testStatus === "未通过" ? "text-rose-300" : "text-zinc-400";
 
   const submit = (decision: ApprovalDecision) => {
-    void submitApproval(decision, feedback.trim(), decision === "approve" && hasPatch && applyPatch);
+    void submitApproval(
+      decision,
+      feedback.trim(),
+      decision === "approve" && hasPatch && applyPatch,
+      decision === "approve" && hasGithubPr && postGithubReview
+    );
   };
 
   return (
@@ -87,7 +94,7 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
         </div>
       )}
 
-      {/* Feedback & option */}
+      {/* Feedback & options */}
       <div className="space-y-2.5">
         <label className="block space-y-1.5">
           <span className="text-xs text-zinc-400">备注（打回重修时必填）</span>
@@ -113,6 +120,21 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
           />
           批准后同时把补丁写入仓库
         </label>
+
+        {hasGithubPr && (
+          <label
+            className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300"
+            title="需在设置中配置 GitHub Token；仅在勾选并点击批准后调用 GitHub Reviews API"
+          >
+            <input
+              type="checkbox"
+              checked={postGithubReview}
+              onChange={(e) => setPostGithubReview(e.target.checked)}
+              className="h-3.5 w-3.5 accent-zinc-200"
+            />
+            批准后同步发表 GitHub PR 审查评论
+          </label>
+        )}
       </div>
 
       {/* Actions */}

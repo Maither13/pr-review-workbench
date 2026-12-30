@@ -7,6 +7,7 @@ export const STATUS_LABEL: Record<RunStatus, string> = {
   completed: "已完成",
   rejected: "已驳回",
   circuit_broken: "已停止",
+  cancelled: "已取消",
   failed: "失败",
 };
 
@@ -17,6 +18,7 @@ export const RUN_DOT: Record<RunStatus, string> = {
   completed: "bg-emerald-400",
   rejected: "bg-rose-400",
   circuit_broken: "bg-orange-400",
+  cancelled: "bg-zinc-500",
   failed: "bg-red-500",
 };
 
@@ -41,6 +43,7 @@ export const STATUS_DOT: Record<RunStatus, string> = {
   completed: "bg-emerald-400",
   rejected: "bg-rose-400",
   circuit_broken: "bg-orange-400",
+  cancelled: "bg-zinc-500",
   failed: "bg-red-400",
 };
 
@@ -51,6 +54,7 @@ export const STATUS_PILL: Record<RunStatus, string> = {
   completed: "bg-emerald-400/15 text-emerald-200",
   rejected: "bg-rose-400/15 text-rose-200",
   circuit_broken: "bg-orange-400/15 text-orange-200",
+  cancelled: "bg-white/[0.06] text-zinc-400",
   failed: "bg-red-400/15 text-red-200",
 };
 
