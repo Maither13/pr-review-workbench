@@ -1,6 +1,6 @@
 import { PanelLeft, PanelRight, Plus, RefreshCw, Settings } from "lucide-react";
 import { useActiveView, useRunStore } from "../stores/useRunStore";
-import { STATUS_DOT, STATUS_LABEL } from "./common/status";
+import { STATUS_LABEL } from "./common/status";
 
 export function TopBar() {
   const mode = useRunStore((s) => s.mode);
@@ -8,7 +8,6 @@ export function TopBar() {
   const backendInfo = useRunStore((s) => s.backendInfo);
   const sidebarOpen = useRunStore((s) => s.sidebarOpen);
   const drawerOpen = useRunStore((s) => s.drawerOpen);
-  const drawerTab = useRunStore((s) => s.drawerTab);
   const setMode = useRunStore((s) => s.setMode);
   const refreshRuns = useRunStore((s) => s.refreshRuns);
   const toggleSidebar = useRunStore((s) => s.toggleSidebar);
@@ -27,11 +26,6 @@ export function TopBar() {
       : backendHealthy === false
         ? "后端离线"
         : "正在检测后端连接";
-
-  const paneBtnCls = (active: boolean) =>
-    `flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors ${
-      active ? "bg-white/[0.09] text-zinc-100" : "text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-200"
-    }`;
 
   return (
     <header className="flex h-12 shrink-0 items-center justify-between gap-4 px-3 text-xs">
@@ -56,7 +50,7 @@ export function TopBar() {
             type="button"
             onClick={() => mode !== "live" && setMode("live")}
             title={healthTitle}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] transition-colors ${
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors ${
               mode === "live" ? "bg-white/[0.1] font-medium text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
             }`}
           >
@@ -66,7 +60,7 @@ export function TopBar() {
           <button
             type="button"
             onClick={() => mode !== "mock" && setMode("mock")}
-            className={`rounded-md px-2.5 py-1 text-[11px] transition-colors ${
+            className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
               mode === "mock" ? "bg-white/[0.1] font-medium text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
             }`}
           >
@@ -114,7 +108,7 @@ export function TopBar() {
           <>
             <div className="mx-1 h-4 w-px bg-white/[0.08]" aria-hidden />
 
-            {hasPending && !(drawerOpen && drawerTab === "approval") && (
+            {hasPending && !drawerOpen && (
               <button
                 type="button"
                 onClick={() => toggleDrawer("approval")}
@@ -125,31 +119,15 @@ export function TopBar() {
               </button>
             )}
 
-            <div className="flex items-center gap-0.5 rounded-lg bg-white/[0.03] p-0.5">
-              <button
-                type="button"
-                onClick={() => toggleDrawer("timeline")}
-                className={paneBtnCls(drawerOpen && drawerTab === "timeline")}
-              >
-                {view.status === "running" && <span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT.running}`} />}
-                过程
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleDrawer("checkpoints")}
-                className={paneBtnCls(drawerOpen && drawerTab === "checkpoints")}
-              >
-                快照
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={() => toggleDrawer()}
-              aria-label={drawerOpen ? "收起右侧抽屉" : "展开右侧抽屉"}
-              title={`${drawerOpen ? "收起右侧抽屉" : "展开右侧抽屉"} · ${STATUS_LABEL[view.status]}`}
+              aria-label={drawerOpen ? "收起详情面板" : "展开详情面板（结论 / 过程 / 快照）"}
+              title={`${drawerOpen ? "收起详情面板" : "展开详情面板（结论 / 过程 / 快照）"} · ${STATUS_LABEL[view.status]}`}
               className={`rounded-lg p-1.5 transition-colors ${
-                drawerOpen ? "bg-white/[0.08] text-zinc-100" : "text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
+                drawerOpen
+                  ? "text-zinc-200 hover:bg-white/[0.06]"
+                  : "text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
               }`}
             >
               <PanelRight className="h-4 w-4" />

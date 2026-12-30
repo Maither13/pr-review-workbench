@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, "Microsoft YaHei UI", ui-monospace, monospace;
+}
+
 :root {
   color-scheme: dark;
   --wb-canvas: #0e0e10;
@@ -26,13 +31,29 @@ body,
   overflow: hidden;
   background-color: var(--wb-canvas);
   color: var(--wb-text);
-  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-feature-settings: "tnum";
+  font-variant-numeric: tabular-nums;
+}
+
+code,
+pre,
+kbd,
+samp,
+.font-mono {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
+
+.wb-scroll {
+  scrollbar-gutter: stable;
 }
 
 /* Subtle dark scrollbars matching the obsidian surfaces */

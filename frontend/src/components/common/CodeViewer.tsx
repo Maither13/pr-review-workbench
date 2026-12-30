@@ -39,15 +39,15 @@ function renderRowContent(item: ViewerRow, focusLine: number | null) {
         data-issue-line={lineNo}
         className={`my-1.5 ml-12 mr-6 rounded-r-lg border-l-2 bg-white/[0.03] px-3.5 py-2 font-sans ${ISSUE_BORDER[issue.severity]}`}
       >
-        <div className="flex items-center gap-2 text-[11px]">
-          <span className={`text-[11px] ${SEVERITY_BADGE[issue.severity]}`}>
+        <div className="flex items-center gap-2 text-xs">
+          <span className={`text-xs ${SEVERITY_BADGE[issue.severity]}`}>
             {SEVERITY_LABEL[issue.severity]}风险
           </span>
           <span className="font-medium text-zinc-100">
             <InlineCodeText text={issue.title} />
           </span>
         </div>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+        <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
           <InlineCodeText text={issue.suggestion} />
         </p>
       </div>
@@ -66,7 +66,7 @@ function renderRowContent(item: ViewerRow, focusLine: number | null) {
             : "border-l-transparent"
       }`}
     >
-      <span className="w-12 shrink-0 select-none pr-3 text-right text-[11px] text-zinc-500">
+      <span className="w-12 shrink-0 select-none pr-3 text-right text-xs text-zinc-500">
         {item.lineNo}
       </span>
       <span className="whitespace-pre pr-6 text-zinc-200">
@@ -152,7 +152,7 @@ export function CodeViewer({ path, content, truncated, issues, focusLine }: Code
   }, [focusLine, rows, useVirtual, virtualizer]);
 
   return (
-    <div ref={containerRef} className="h-full overflow-auto bg-[var(--wb-code)] py-2 font-mono text-xs leading-6">
+    <div ref={containerRef} className="h-full overflow-auto bg-[var(--wb-code)] py-2 font-mono text-[13px] leading-6">
       {!useVirtual ? (
         <div>
           {rows.map((item, idx) => (
@@ -192,7 +192,7 @@ export function CodeViewer({ path, content, truncated, issues, focusLine }: Code
         </div>
       )}
       {truncated && (
-        <div className="border-t border-[#2a2a2a] px-4 py-2 font-sans text-[11px] text-zinc-500">
+        <div className="border-t border-[#2a2a2a] px-4 py-2 font-sans text-xs text-zinc-500">
           文件较长，仅展示前 {lines.length} 行
         </div>
       )}

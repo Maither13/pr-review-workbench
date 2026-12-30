@@ -62,17 +62,17 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
 
         <div className="mt-3 grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3">
           <div>
-            <div className="text-[11px] text-zinc-500">发现问题</div>
+            <div className="text-xs text-zinc-500">发现问题</div>
             <div className="mt-0.5 text-sm font-medium text-zinc-100">{pending.issues_count} 处</div>
           </div>
           <div>
-            <div className="text-[11px] text-zinc-500">已修复</div>
+            <div className="text-xs text-zinc-500">已修复</div>
             <div className="mt-0.5 text-sm font-medium text-zinc-100">
               {view.retryCount} / {view.maxRetries}
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-zinc-500">测试结果</div>
+            <div className="text-xs text-zinc-500">测试结果</div>
             <div className={`mt-0.5 text-sm font-medium ${testTone}`}>
               {testStatus}
             </div>
@@ -170,7 +170,7 @@ export function HitlApprovalCard({ view }: { view: RunView }) {
         </div>
       </div>
 
-      <p className="font-mono text-[11px] text-zinc-500">单号 {pending.approval_id}</p>
+      <p className="font-mono text-xs text-zinc-500">单号 {pending.approval_id}</p>
     </div>
   );
 }

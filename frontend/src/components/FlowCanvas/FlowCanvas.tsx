@@ -47,12 +47,12 @@ export function FlowCanvas() {
             {view.prId || view.threadId}
           </h1>
           <span className="truncate font-mono text-xs text-zinc-500">{view.repoPath}</span>
-          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_PILL[view.status]}`}>
+          <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_PILL[view.status]}`}>
             {STATUS_LABEL[view.status]}
           </span>
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] text-zinc-500">
+        <div className="flex items-center gap-3 text-xs text-zinc-500">
           {view.retryCount > 0 && <span>修复第 {view.retryCount} / {view.maxRetries} 轮</span>}
           <span title={view.cacheHit ? "已命中缓存" : undefined}>
             {view.tokenUsed.toLocaleString()} / {view.tokenBudget.toLocaleString()} Token

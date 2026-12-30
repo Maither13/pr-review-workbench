@@ -88,9 +88,9 @@ export function NewRunForm({ variant = "hero", onSubmitted }: NewRunFormProps) {
               <button
                 type="button"
                 onClick={() => void handlePickLocalFolder()}
-                className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-300 transition-colors hover:bg-white/[0.08] hover:text-zinc-100"
+                className="flex items-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-xs text-zinc-200 transition-colors hover:bg-white/[0.09] hover:text-zinc-100"
               >
-                <FolderOpen className="h-3 w-3" />
+                <FolderOpen className="h-3.5 w-3.5 text-zinc-400" />
                 选择本机目录
               </button>
             )}
@@ -98,7 +98,7 @@ export function NewRunForm({ variant = "hero", onSubmitted }: NewRunFormProps) {
               <button
                 type="button"
                 onClick={() => void addWorkspace(repoPath.trim())}
-                className="rounded px-1.5 py-0.5 text-[11px] text-emerald-300 transition-colors hover:bg-emerald-500/15"
+                className="rounded px-1.5 py-0.5 text-xs text-emerald-300 transition-colors hover:bg-emerald-500/15"
               >
                 授权该目录
               </button>
@@ -130,7 +130,7 @@ export function NewRunForm({ variant = "hero", onSubmitted }: NewRunFormProps) {
           <button
             type="button"
             onClick={() => setRepoPath("evals/demo_repo")}
-            className={`rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors ${
+            className={`rounded-md px-2 py-0.5 font-mono text-xs transition-colors ${
               repoPath === "evals/demo_repo"
                 ? "bg-white/[0.12] text-zinc-100"
                 : "bg-white/[0.04] text-zinc-400 hover:text-zinc-200"
@@ -141,7 +141,7 @@ export function NewRunForm({ variant = "hero", onSubmitted }: NewRunFormProps) {
           {extraWorkspaces.map((ws) => (
             <span
               key={ws.path}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] ${
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-xs ${
                 repoPath === ws.path
                   ? "bg-white/[0.12] text-zinc-100"
                   : "bg-white/[0.04] text-zinc-400 hover:text-zinc-200"

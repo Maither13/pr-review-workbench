@@ -48,7 +48,7 @@ export function DiffTerminal() {
 
           <div className="mt-7 rounded-2xl border border-white/[0.08] bg-[#19191d] p-5 shadow-[0_16px_44px_rgba(0,0,0,0.35)]">
             <NewRunForm variant="hero" />
-            <p className="mt-3 text-center text-[11px] text-zinc-500">
+            <p className="mt-3 text-center text-xs text-zinc-500">
               {mode === "mock" ? "当前为浏览器内演示数据，无需启动后端即可体验。" : "已连接实时后端，审查结果将实时同步。"}
             </p>
           </div>
@@ -97,7 +97,7 @@ export function DiffTerminal() {
               >
                 {label}
                 {count !== undefined && count > 0 && (
-                  <span className="font-mono text-[11px] text-zinc-500">{count}</span>
+                  <span className="font-mono text-xs text-zinc-500">{count}</span>
                 )}
                 {active && (
                   <span className="absolute inset-x-0 bottom-0 h-[1.5px] rounded-full bg-zinc-200" />
@@ -107,13 +107,13 @@ export function DiffTerminal() {
           })}
         </div>
         {rightInfo[bottomTab] && (
-          <span className="truncate font-mono text-[11px] text-zinc-500">{rightInfo[bottomTab]}</span>
+          <span className="truncate font-mono text-xs text-zinc-500">{rightInfo[bottomTab]}</span>
         )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
         {bottomTab === "patch" && (
-          <div className="h-full overflow-y-auto px-6 py-5">
+          <div className="wb-scroll h-full overflow-y-auto px-6 py-5">
             <div className="space-y-4">
               {view.patchValidationError && (
                 <div className="rounded-xl border border-rose-400/20 bg-rose-400/[0.06] px-4 py-2.5 text-xs text-rose-200">
@@ -145,7 +145,7 @@ export function DiffTerminal() {
                         <span className="font-medium text-zinc-100">
                           <InlineCodeText text={issue.title} />
                         </span>
-                        <span className="ml-auto font-mono text-[11px] text-zinc-400">
+                        <span className="ml-auto font-mono text-xs text-zinc-400">
                           {issue.file_path}:{issue.line}
                         </span>
                       </div>
@@ -167,7 +167,7 @@ export function DiffTerminal() {
         )}
 
         {bottomTab === "raw" && (
-          <div className="h-full overflow-y-auto px-6 py-5">
+          <div className="wb-scroll h-full overflow-y-auto px-6 py-5">
             {rawDiffLoading ? (
               <div className="flex items-center gap-2 text-xs text-zinc-400">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> 加载原始改动…

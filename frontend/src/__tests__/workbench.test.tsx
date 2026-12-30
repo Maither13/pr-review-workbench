@@ -1,9 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeViewer } from "../components/common/CodeViewer";
-import { DiffViewer, buildSplitPairs, parseUnifiedDiff } from "../components/common/DiffViewer";
+import { DiffViewer, parseUnifiedDiff } from "../components/common/DiffViewer";
+import { highlightCodeSync } from "../components/common/highlighter";
 import { HitlApprovalCard } from "../components/ApprovalPanel/HitlApprovalCard";
 import { NewRunForm } from "../components/common/NewRunForm";
+import { Sidebar, buildChangedFileTree } from "../components/Sidebar/Sidebar";
 import { createRunView, useRunStore } from "../stores/useRunStore";
 
 const SAMPLE_DIFF = `--- a/auth.py
@@ -15,20 +17,38 @@ const SAMPLE_DIFF = `--- a/auth.py
 `;
 
 describe("DiffViewer & diff helpers", () => {
-  it("parses unified diff and switches between unified and split view", () => {
+  it("parses unified diff with smart soft-wrap enabled by default and toggles cleanly", () => {
     const rows = parseUnifiedDiff(SAMPLE_DIFF);
     expect(rows.some((r) => r.kind === "file" && r.text === "auth.py")).toBe(true);
-    const pairs = buildSplitPairs(rows);
-    expect(pairs.some((p) => p.kind === "pair" && p.left?.kind === "del" && p.right?.kind === "add")).toBe(true);
+    expect(rows.some((r) => r.kind === "del")).toBe(true);
+    expect(rows.some((r) => r.kind === "add")).toBe(true);
 
-    render(<DiffViewer diff={SAMPLE_DIFF} emptyText="empty" summary="修复边界条件" />);
+    const { container } = render(<DiffViewer diff={SAMPLE_DIFF} emptyText="empty" summary="修复边界条件" />);
     expect(screen.getByText("auth.py")).toBeInTheDocument();
     expect(screen.getByText("修复边界条件")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "双栏" })).not.toBeInTheDocument();
 
-    const splitBtn = screen.getByRole("button", { name: "双栏" });
-    fireEvent.click(splitBtn);
-    expect(splitBtn).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(/return current >= exp/)).toBeInTheDocument();
+    const wrapBtn = screen.getByRole("button", { name: "自动换行" });
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(wrapBtn);
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
+    expect(container.textContent).toContain("return current >= exp");
+  });
+
+  it("highlights code keywords synchronously via pure-JS Shiki engine across multi-file diffs", () => {
+    const tokens = highlightCodeSync("def is_token_expired(exp, now):\n    return now >= exp", "auth.py");
+    expect(tokens).not.toBeNull();
+    const defTok = tokens?.[0]?.find((t) => t.content === "def");
+    const retTok = tokens?.[1]?.find((t) => t.content === "return");
+    expect(defTok?.color).toBeTruthy();
+    expect(retTok?.color).toBeTruthy();
+
+    const multiDiff = `${SAMPLE_DIFF}--- a/config.json\n+++ b/config.json\n@@ -1,2 +1,2 @@\n {\n-  "strict": false\n+  "strict": true\n }\n`;
+    const { container } = render(<DiffViewer diff={multiDiff} emptyText="empty" />);
+    const coloredSpans = Array.from(container.querySelectorAll("span")).filter((el) => Boolean(el.style.color));
+    expect(coloredSpans.length).toBeGreaterThan(4);
+    expect(coloredSpans.some((el) => el.textContent === "return")).toBe(true);
+    expect(coloredSpans.some((el) => el.textContent === "true")).toBe(true);
   });
 });
 
@@ -161,5 +181,80 @@ describe("NewRunForm & HitlApprovalCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "批准" }));
 
     expect(submitMock).toHaveBeenCalledWith("approve", "", false, true);
+  });
+});
+
+describe("Sidebar collapsible changed-files tree", () => {
+  it("groups nested paths with single-dir compaction and wraps root-only files under repo folder", () => {
+    const nested = buildChangedFileTree([
+      { path: "src/auth/token.py", additions: 2, deletions: 2, risk: "high", summary: "fix exp" },
+      { path: "src/auth/middleware.py", additions: 5, deletions: 1, risk: "low", summary: "" },
+      { path: "tests/test_token.py", additions: 14, deletions: 0, risk: "low", summary: "" },
+    ]);
+    expect(nested).toHaveLength(2);
+    expect(nested[0]).toMatchObject({ kind: "dir", name: "src/auth" });
+    expect(nested[1]).toMatchObject({ kind: "dir", name: "tests" });
+
+    const rootOnly = buildChangedFileTree(
+      [
+        { path: "auth.py", additions: 14, deletions: 4, risk: "high", summary: "" },
+        { path: "test_auth.py", additions: 15, deletions: 0, risk: "low", summary: "" },
+      ],
+      "evals/demo_repo"
+    );
+    expect(rootOnly).toHaveLength(1);
+    expect(rootOnly[0]).toMatchObject({ kind: "dir", name: "demo_repo" });
+  });
+
+  it("toggles folder and section collapse states and selects files from the tree", () => {
+    const selectFileMock = vi.fn().mockResolvedValue(undefined);
+    const view = createRunView({
+      threadId: "thr_tree",
+      prId: "PR-142",
+      repoPath: "evals/demo_repo",
+      changedFiles: [
+        { path: "src/auth/token.py", additions: 2, deletions: 2, risk: "high", summary: "JWT 边界" },
+        { path: "tests/test_token.py", additions: 14, deletions: 0, risk: "low", summary: "" },
+      ],
+    });
+    useRunStore.setState({
+      mode: "mock",
+      sidebarOpen: true,
+      activeThreadId: "thr_tree",
+      runs: [
+        {
+          run_id: "run_tree",
+          thread_id: "thr_tree",
+          repo_path: "evals/demo_repo",
+          pr_id: "PR-142",
+          status: "awaiting_approval",
+          token_used: 1200,
+          token_budget: 12000,
+          retry_count: 1,
+          max_retries: 3,
+          created_at: "2026-12-30T10:00:00Z",
+          updated_at: "2026-12-30T10:00:00Z",
+        },
+      ],
+      views: { thr_tree: view },
+      selectedFile: null,
+      selectFile: selectFileMock,
+    });
+
+    render(<Sidebar />);
+    expect(screen.getByText("src/auth")).toBeInTheDocument();
+    expect(screen.getByText("token.py")).toBeInTheDocument();
+
+    // Collapse folder src/auth -> hides token.py
+    const folderBtn = screen.getByRole("button", { name: "src/auth" });
+    expect(folderBtn).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(folderBtn);
+    expect(folderBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("token.py")).not.toBeInTheDocument();
+
+    // Re-expand and click file
+    fireEvent.click(folderBtn);
+    fireEvent.click(screen.getByRole("button", { name: /^token\.py/ }));
+    expect(selectFileMock).toHaveBeenCalledWith("src/auth/token.py");
   });
 });

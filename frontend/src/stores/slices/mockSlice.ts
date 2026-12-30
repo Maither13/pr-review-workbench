@@ -199,6 +199,7 @@ export const createMockSlice: SliceCreator<MockSlice> = (set, get) => {
         activeThreadId: threadId,
         bottomTab: "patch",
         newRunOpen: false,
+        drawerOpen: false,
         drawerTab: "timeline",
         selectedFile: null,
         filePreview: null,
@@ -278,7 +279,11 @@ export const createMockSlice: SliceCreator<MockSlice> = (set, get) => {
             tokenBase: view.tokenUsed,
           })
         );
-        set({ isSubmittingApproval: false, notice: "已打回，正在按你的备注重新改补丁" });
+        set({
+          isSubmittingApproval: false,
+          drawerOpen: false,
+          notice: "已打回，正在按你的备注重新改补丁",
+        });
         return;
       }
 
@@ -320,7 +325,11 @@ export const createMockSlice: SliceCreator<MockSlice> = (set, get) => {
           summary: finalReport,
         }),
       }));
-      set({ isSubmittingApproval: false, notice: isApprove ? "审批通过，任务已完成" : "已驳回该补丁" });
+      set({
+        isSubmittingApproval: false,
+        drawerOpen: false,
+        notice: isApprove ? "审批通过，任务已完成" : "已驳回该补丁",
+      });
       if (willApply && get().selectedFile === "auth.py") void get().selectFile("auth.py");
     },
 
@@ -388,6 +397,7 @@ export const createMockSlice: SliceCreator<MockSlice> = (set, get) => {
         activeThreadId: threadId,
         bottomTab: "patch",
         newRunOpen: false,
+        drawerOpen: false,
         drawerTab: "timeline",
         selectedFile: null,
         filePreview: null,

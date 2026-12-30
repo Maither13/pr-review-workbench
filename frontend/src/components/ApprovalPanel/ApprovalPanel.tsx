@@ -1,4 +1,4 @@
-import { ExternalLink, PanelRightClose } from "lucide-react";
+import { ExternalLink, X } from "lucide-react";
 import { isTerminalStatus, useActiveView, useRunStore, type DrawerTab } from "../../stores/useRunStore";
 import { STATUS_LABEL, STATUS_PILL } from "../common/status";
 import { CheckpointList } from "./CheckpointList";
@@ -33,7 +33,7 @@ export function ApprovalPanel() {
         {opts?.dot && <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />}
         {label}
         {opts?.count !== undefined && opts.count > 0 && (
-          <span className="font-mono text-[11px] text-zinc-500">{opts.count}</span>
+          <span className="font-mono text-xs text-zinc-500">{opts.count}</span>
         )}
       </button>
     );
@@ -52,11 +52,11 @@ export function ApprovalPanel() {
         aria-hidden={!drawerOpen}
         className={`drawer-transition shrink-0 overflow-hidden transition-[width,opacity,transform] duration-200 ease-[cubic-bezier(0.2,0,0,1)] max-[1079px]:fixed max-[1079px]:bottom-2.5 max-[1079px]:right-2.5 max-[1079px]:top-12 max-[1079px]:z-30 ${
           drawerOpen
-            ? "w-[380px] max-w-[calc(100vw-20px)] opacity-100"
+            ? "w-[348px] max-w-[calc(100vw-20px)] opacity-100"
             : "pointer-events-none w-0 opacity-0"
         }`}
       >
-        <aside className="flex h-full w-[380px] max-w-full flex-col rounded-xl border border-white/[0.08] bg-[var(--wb-drawer)] shadow-[0_16px_44px_rgba(0,0,0,0.45)]">
+        <aside className="flex h-full w-[348px] max-w-full flex-col rounded-xl border border-white/[0.08] bg-[var(--wb-drawer)] shadow-[0_16px_44px_rgba(0,0,0,0.45)]">
           {/* Drawer header */}
           <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] px-3">
             <div className="flex items-center gap-0.5 rounded-lg bg-white/[0.03] p-0.5">
@@ -67,16 +67,16 @@ export function ApprovalPanel() {
             <button
               type="button"
               onClick={closeDrawer}
-              aria-label="收起抽屉"
-              title="收起 (Esc)"
-              className="rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+              aria-label="关闭右侧面板"
+              title="关闭 (Esc)"
+              className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-zinc-100"
             >
-              <PanelRightClose className="h-4 w-4" />
+              <X className="h-4 w-4" />
             </button>
           </div>
 
           {/* Drawer body */}
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="wb-scroll min-h-0 flex-1 overflow-y-auto p-4">
             {activeTab === "approval" && (
               view.pendingApproval ? (
                 <HitlApprovalCard key={view.pendingApproval.approval_id} view={view} />
@@ -85,7 +85,7 @@ export function ApprovalPanel() {
                   <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-zinc-100">本次审查已结束</span>
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_PILL[view.status]}`}>
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_PILL[view.status]}`}>
                         {STATUS_LABEL[view.status]}
                       </span>
                     </div>

@@ -133,14 +133,14 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
                 />
                 {opt.label}
               </span>
-              <span className="text-[11px] text-zinc-500">{opt.desc}</span>
+              <span className="text-xs text-zinc-500">{opt.desc}</span>
             </label>
           ))}
         </div>
       </fieldset>
 
       {/* Docker engine status strip */}
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-[11px]">
+      <div className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${dockerAvailable ? "bg-emerald-400" : "bg-zinc-500"}`}
@@ -195,12 +195,12 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
                   />
                   <span className="min-w-0">
                     <span className="font-medium text-zinc-200">{p.label}</span>
-                    <span className="ml-2 font-mono text-[11px] text-zinc-500">{p.base_image}</span>
-                    <span className="block text-[11px] text-zinc-500">{p.description}</span>
+                    <span className="ml-2 font-mono text-xs text-zinc-500">{p.base_image}</span>
+                    <span className="block text-xs text-zinc-500">{p.description}</span>
                   </span>
                 </span>
                 <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${
                     dockerAvailable
                       ? p.installed
                         ? "bg-emerald-400/15 text-emerald-300"
@@ -242,7 +242,7 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
           <label htmlFor={customInputId} className="block text-xs text-zinc-400">
             镜像标签
           </label>
-          <p id={customHintId} className="text-[11px] text-zinc-500">
+          <p id={customHintId} className="text-xs text-zinc-500">
             需预先存在于本地 Docker，且包含 <code className="font-mono text-zinc-400">python</code>、<code className="font-mono text-zinc-400">git</code> 与 <code className="font-mono text-zinc-400">pytest</code>。
           </p>
           <input
@@ -264,7 +264,7 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
 
       {activePreset && (!dockerAvailable || !activePreset.installed) && (
         <div className="space-y-1.5 rounded-lg border border-white/[0.07] bg-[var(--wb-code)] p-3">
-          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-500">
             <span>构建该镜像命令（在项目根目录执行）</span>
             <button
               type="button"
@@ -275,7 +275,7 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
               {copiedId === activePreset.id ? "已复制" : "复制"}
             </button>
           </div>
-          <code className="block overflow-x-auto whitespace-nowrap font-mono text-[11px] text-zinc-300">
+          <code className="block overflow-x-auto whitespace-nowrap font-mono text-xs text-zinc-300">
             {activePreset.build_cmd}
           </code>
         </div>
@@ -290,8 +290,8 @@ export function SandboxSettingsTab({ offline, onClose }: { offline: boolean; onC
             className="mt-0.5 h-3.5 w-3.5 accent-zinc-200"
           />
           <span>
-            自动构建并缓存项目依赖镜像（<code className="font-mono text-[11px] text-zinc-200">prwb-deps:&lt;sha&gt;</code>）
-            <span className="mt-0.5 block text-[11px] text-zinc-500">
+            自动构建并缓存项目依赖镜像（<code className="font-mono text-xs text-zinc-200">prwb-deps:&lt;sha&gt;</code>）
+            <span className="mt-0.5 block text-xs text-zinc-500">
               开启后若仓库存在 requirements.txt / pyproject.toml，仅在构建阶段联网安装一次，单测执行阶段仍保持严格断网只读隔离。
             </span>
           </span>

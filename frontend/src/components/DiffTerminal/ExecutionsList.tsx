@@ -14,7 +14,7 @@ export function ExecutionsList({
   }
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-2">
+    <div className="wb-scroll h-full overflow-y-auto px-6 py-2">
       {executions.map((ex, idx) => {
         const passed = ex.exit_code === 0;
         const isLast = idx === executions.length - 1;
@@ -25,10 +25,10 @@ export function ExecutionsList({
               <span className="text-zinc-400">第 {idx + 1} 次</span>
               <span className={passed ? "text-emerald-300" : "text-rose-300"}>
                 {passed ? "通过" : "失败"}
-                <span className="ml-1.5 font-mono text-[11px] text-zinc-500">exit {ex.exit_code}</span>
+                <span className="ml-1.5 font-mono text-xs text-zinc-500">exit {ex.exit_code}</span>
               </span>
               <span className="text-zinc-500">{(ex.duration_ms / 1000).toFixed(1)} s</span>
-              <span className="truncate font-mono text-[11px] text-zinc-500" title="容器 / 执行 ID">
+              <span className="truncate font-mono text-xs text-zinc-500" title="容器 / 执行 ID">
                 {ex.container_id} · {ex.exec_id}
               </span>
               <button
@@ -42,7 +42,7 @@ export function ExecutionsList({
                 完整日志
               </button>
             </summary>
-            <pre className="ml-6 mt-2.5 max-h-48 overflow-auto rounded-lg border border-white/[0.06] bg-[var(--wb-code)] p-3 font-mono text-[11px] leading-5 text-zinc-400">
+            <pre className="ml-6 mt-2.5 max-h-48 overflow-auto rounded-lg border border-white/[0.06] bg-[var(--wb-code)] p-3 font-mono text-xs leading-5 text-zinc-400">
               {tailLines(ex.log_summary, 12)}
             </pre>
           </details>

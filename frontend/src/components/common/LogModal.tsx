@@ -63,17 +63,17 @@ export function LogModal() {
             <span id={titleId} className="font-medium text-zinc-100">
               完整日志
             </span>
-            <span className="font-mono text-[11px] text-zinc-400">{execId}</span>
+            <span className="font-mono text-xs text-zinc-400">{execId}</span>
             {data && (
               <>
                 <span className={data.exit_code === 0 ? "text-emerald-300" : "text-rose-300"}>
                   {data.exit_code === 0 ? "通过" : "失败"}
-                  <span className="ml-1 font-mono text-[11px] text-zinc-400">exit {data.exit_code}</span>
+                  <span className="ml-1 font-mono text-xs text-zinc-400">exit {data.exit_code}</span>
                 </span>
-                <span className="text-[11px] text-zinc-400">{(data.duration_ms / 1000).toFixed(1)} s</span>
-                <span className="font-mono text-[11px] text-zinc-400">{data.container_id}</span>
+                <span className="text-xs text-zinc-400">{(data.duration_ms / 1000).toFixed(1)} s</span>
+                <span className="font-mono text-xs text-zinc-400">{data.container_id}</span>
                 <span
-                  className={`text-[11px] ${data.from_archive ? "text-zinc-400" : "text-amber-300"}`}
+                  className={`text-xs ${data.from_archive ? "text-zinc-400" : "text-amber-300"}`}
                   title={data.from_archive ? "来自服务端全量归档" : "归档不可用，仅显示裁剪后的摘要"}
                 >
                   {data.from_archive ? "已归档" : "摘要（已截断）"}
@@ -113,7 +113,7 @@ export function LogModal() {
           ) : error ? (
             <div className="text-xs text-rose-300">{error}</div>
           ) : (
-            <pre className="whitespace-pre-wrap break-words font-mono text-[11px] leading-5 text-zinc-300">
+            <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5 text-zinc-300">
               {data?.full_log || "（空日志）"}
             </pre>
           )}

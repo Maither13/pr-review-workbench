@@ -308,7 +308,7 @@ export function LLMSettingsModal() {
             {provider === "openai_compatible" && (
               <>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="mr-1 text-[11px] text-zinc-500">常用预设</span>
+                  <span className="mr-1 text-xs text-zinc-500">常用预设</span>
                   {PRESETS.map((p) => (
                     <button
                       key={p.id}
@@ -318,7 +318,7 @@ export function LLMSettingsModal() {
                         setModel(p.model);
                         setFeedback(null);
                       }}
-                      className={`rounded-md px-2 py-1 text-[11px] transition-colors ${
+                      className={`rounded-md px-2 py-1 text-xs transition-colors ${
                         baseUrl.replace(/\/+$/, "") === p.baseUrl
                           ? "bg-white/[0.12] text-zinc-100"
                           : "bg-white/[0.04] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
@@ -333,7 +333,7 @@ export function LLMSettingsModal() {
                   <label htmlFor={baseUrlId} className="block text-xs text-zinc-400">
                     Base URL
                   </label>
-                  <p id={baseUrlHintId} className="text-[11px] text-zinc-500">
+                  <p id={baseUrlHintId} className="text-xs text-zinc-500">
                     兼容 OpenAI 的接口地址，通常以 <code className="font-mono text-zinc-400">/v1</code> 结尾
                   </p>
                   <input
@@ -350,7 +350,7 @@ export function LLMSettingsModal() {
                     placeholder="https://api.deepseek.com/v1"
                     className={inputCls}
                   />
-                  <span id={baseUrlErrorId} className="wb-field-error text-[11px] text-rose-300">
+                  <span id={baseUrlErrorId} className="wb-field-error text-xs text-rose-300">
                     请输入以 http:// 或 https:// 开头的合法地址。
                   </span>
                 </div>
@@ -380,7 +380,7 @@ export function LLMSettingsModal() {
                       API Key
                     </label>
                     {hasSavedKey && !clearKey && (
-                      <div className="flex items-center gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 text-xs">
                         <span className="font-mono text-zinc-500">已保存 {maskedKey}</span>
                         <button
                           type="button"
@@ -395,13 +395,13 @@ export function LLMSettingsModal() {
                       <button
                         type="button"
                         onClick={() => setClearKey(false)}
-                        className="text-[11px] text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+                        className="text-xs text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
                       >
                         保留原密钥
                       </button>
                     )}
                   </div>
-                  <p id={apiKeyHintId} className="text-[11px] text-zinc-500">
+                  <p id={apiKeyHintId} className="text-xs text-zinc-500">
                     {hasSavedKey && !clearKey
                       ? "留空则保留已保存的密钥。"
                       : isRemote
@@ -446,7 +446,7 @@ export function LLMSettingsModal() {
                   GitHub Token（可选，用于私有 PR 拉取与评论回写）
                 </label>
                 {hasSavedGhToken && !clearGhToken && (
-                  <div className="flex items-center gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 text-xs">
                     <span className="font-mono text-zinc-500">已保存 {maskedGhToken}</span>
                     <button
                       type="button"
@@ -461,7 +461,7 @@ export function LLMSettingsModal() {
                   <button
                     type="button"
                     onClick={() => setClearGhToken(false)}
-                    className="text-[11px] text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
+                    className="text-xs text-zinc-400 underline-offset-2 hover:text-zinc-200 hover:underline"
                   >
                     保留原 Token
                   </button>

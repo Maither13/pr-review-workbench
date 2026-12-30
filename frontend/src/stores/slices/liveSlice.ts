@@ -255,7 +255,9 @@ export const createLiveSlice: SliceCreator<LiveSlice> = (set, get) => {
             }),
           };
         });
-        if (get().activeThreadId === threadId && get().seenApprovalId !== pending.approval_id) {
+        const currentView = get().views[threadId];
+        const isLiveWaiting = Boolean(currentView && !isTerminalStatus(currentView.status) && currentView.pendingApproval);
+        if (isLiveWaiting && get().activeThreadId === threadId && get().seenApprovalId !== pending.approval_id) {
           get().openDrawer("approval");
           set({ seenApprovalId: pending.approval_id });
         }
@@ -276,6 +278,9 @@ export const createLiveSlice: SliceCreator<LiveSlice> = (set, get) => {
             summary: finalReport || `任务结束：${STATUS_LABEL[status] ?? status}`,
           }),
         }));
+        if (get().activeThreadId === threadId && get().drawerTab === "approval") {
+          set({ drawerOpen: false });
+        }
         scheduleSync(threadId, 150);
       },
     });
@@ -431,7 +436,13 @@ export const createLiveSlice: SliceCreator<LiveSlice> = (set, get) => {
 
     selectRun: async (threadId) => {
       if (get().mode === "mock") {
-        set({ activeThreadId: threadId, selectedFile: null, filePreview: null, focusLine: null });
+        set({
+          activeThreadId: threadId,
+          drawerOpen: false,
+          selectedFile: null,
+          filePreview: null,
+          focusLine: null,
+        });
         return;
       }
 
@@ -452,6 +463,7 @@ export const createLiveSlice: SliceCreator<LiveSlice> = (set, get) => {
       set((s) => ({
         activeThreadId: threadId,
         views: { ...s.views, [threadId]: view },
+        drawerOpen: false,
         selectedFile: null,
         filePreview: null,
         focusLine: null,
@@ -568,6 +580,7 @@ export const createLiveSlice: SliceCreator<LiveSlice> = (set, get) => {
         });
         get()._patchView(activeThreadId, { pendingApproval: null, status: "running" });
         set({
+          drawerOpen: false,
           notice:
             decision === "revise"
               ? "已打回，正在按你的意见重新生成补丁"
