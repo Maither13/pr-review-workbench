@@ -70,7 +70,7 @@ def reset_demo_repo(workspace_root: Path) -> DemoResetResponse:
     for tpl in template_candidates:
         if tpl.is_dir() and tpl != target_dir:
             for item in sorted(tpl.rglob("*")):
-                if item.is_file() and "__pycache__" not in item.parts:
+                if item.is_file() and not ({"__pycache__", ".pytest_cache"} & set(item.parts)):
                     rel = item.relative_to(tpl)
                     dest = target_dir / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
