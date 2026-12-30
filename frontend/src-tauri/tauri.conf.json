@@ -10,16 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "PR Review Workbench",
-        "width": 1400,
-        "height": 880,
-        "minWidth": 1024,
-        "minHeight": 680,
-        "backgroundColor": "#0e0e10"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     }

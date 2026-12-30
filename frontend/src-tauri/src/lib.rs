@@ -1,10 +1,11 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::window::Color;
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -23,6 +24,18 @@ fn get_api_base(state: tauri::State<'_, ApiBaseState>) -> String {
         .lock()
         .map(|g| g.clone())
         .unwrap_or_else(|_| format!("http://127.0.0.1:{}", DEFAULT_PORT))
+}
+
+/// Detect portable mode when `portable.flag` sits beside the executable.
+/// In portable mode, all backend data and WebView2 state stay strictly inside `<exe_dir>\data`.
+fn detect_portable_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?.to_path_buf();
+    if exe_dir.join("portable.flag").is_file() {
+        Some(exe_dir)
+    } else {
+        None
+    }
 }
 
 /// Confirm that our own FastAPI backend (not an unrelated process) is serving /health on `port`.
@@ -76,10 +89,6 @@ fn resolve_sidecar_executable(app_handle: &AppHandle) -> Option<PathBuf> {
     const EXE_NAME: &str = "pr-review-backend";
 
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(res_dir) = app_handle.path().resource_dir() {
-        candidates.push(res_dir.join("sidecar").join("pr-review-backend").join(EXE_NAME));
-        candidates.push(res_dir.join("pr-review-backend").join(EXE_NAME));
-    }
     if let Ok(current_exe) = std::env::current_exe() {
         if let Some(exe_dir) = current_exe.parent() {
             candidates.push(exe_dir.join("sidecar").join("pr-review-backend").join(EXE_NAME));
@@ -87,15 +96,26 @@ fn resolve_sidecar_executable(app_handle: &AppHandle) -> Option<PathBuf> {
             candidates.push(exe_dir.join(EXE_NAME));
         }
     }
+    if let Ok(res_dir) = app_handle.path().resource_dir() {
+        candidates.push(res_dir.join("sidecar").join("pr-review-backend").join(EXE_NAME));
+        candidates.push(res_dir.join("pr-review-backend").join(EXE_NAME));
+    }
 
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn spawn_backend_sidecar(app_handle: &AppHandle, port: u16) -> Option<Child> {
+fn spawn_backend_sidecar(
+    app_handle: &AppHandle,
+    port: u16,
+    portable_root: Option<&Path>,
+) -> Option<Child> {
     let sidecar_path = resolve_sidecar_executable(app_handle)?;
     let mut cmd = Command::new(&sidecar_path);
     cmd.env("PRWB_HOST", "127.0.0.1")
         .env("PRWB_PORT", port.to_string());
+    if let Some(root) = portable_root {
+        cmd.env("PRWB_DATA_DIR", root);
+    }
     if let Some(parent) = sidecar_path.parent() {
         cmd.current_dir(parent);
     }
@@ -133,10 +153,28 @@ pub fn run() {
         ))))
         .invoke_handler(tauri::generate_handler![get_api_base])
         .setup(|app| {
+            let portable_root = detect_portable_root();
+
+            let mut win_builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("PR Review Workbench")
+                    .inner_size(1400.0, 880.0)
+                    .min_inner_size(1024.0, 680.0)
+                    .background_color(Color(0x0e, 0x0e, 0x10, 0xff));
+
+            if let Some(ref root) = portable_root {
+                let webview_dir = root.join("data").join("webview2");
+                let _ = std::fs::create_dir_all(&webview_dir);
+                win_builder = win_builder.data_directory(webview_dir);
+            }
+            win_builder.build()?;
+
             // Reuse an already-running dev backend on :8000; otherwise allocate a free port and launch --onedir sidecar.
             if !backend_already_listening(DEFAULT_PORT) {
                 let port = allocate_free_port();
-                if let Some(child) = spawn_backend_sidecar(app.handle(), port) {
+                if let Some(child) =
+                    spawn_backend_sidecar(app.handle(), port, portable_root.as_deref())
+                {
                     let base = format!("http://127.0.0.1:{}", port);
                     if let Ok(mut api_guard) = app.state::<ApiBaseState>().0.lock() {
                         *api_guard = base;

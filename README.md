@@ -161,13 +161,16 @@ pnpm dev
   ```
 - **独立只读 MCP 服务**：`python -m app.mcp_tools.git_server --root ..`
 
-### 4. 一键构建 Tauri v2 + `--onedir` Sidecar 桌面安装包（Windows）
+### 4. 一键构建 Tauri v2 + `--onedir` 绿色便携版 / 安装包（Windows）
 
 ```powershell
 # 1. 构建 PyInstaller --onedir Sidecar（输出到 frontend/src-tauri/sidecar/pr-review-backend/）
 powershell -ExecutionPolicy Bypass -File .\scripts\build_sidecar.ps1
 
-# 2. 构建 Tauri v2 NSIS 安装包
+# 2a. 推荐：构建零注册表绿色便携版与 ZIP（所有数据与 WebView2 缓存就近保存在软件目录内，删除文件夹即彻底卸载）
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1
+
+# 2b. 或构建传统 Tauri v2 NSIS 安装包
 cd frontend
 pnpm tauri build
 ```
