@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import inspect
 import os
 import shutil
@@ -17,6 +18,7 @@ from typing import Any, Awaitable, Callable, Protocol
 
 from app.sandbox.log_trimmer import trim_and_archive_log
 from app.sandbox.patch_utils import PatchApplyError, PatchValidationError, apply_unified_patch_to_dir
+from app.sandbox.test_profiles import detect_test_profile
 
 LogCallback = Callable[[str, str], Awaitable[None]]
 DockerClientFactory = Callable[[], Any]
@@ -141,6 +143,7 @@ class SandboxRunner(Protocol):
         proposed_patch: str,
         retry_count: int,
         on_log: LogCallback | None = None,
+        test_command: str = "",
     ) -> SandboxRunResult: ...
 
 
@@ -158,6 +161,7 @@ class MockSandboxRunner:
         proposed_patch: str,
         retry_count: int,
         on_log: LogCallback | None = None,
+        test_command: str = "",
     ) -> SandboxRunResult:
         started = time.perf_counter()
         exec_id = f"exec_{uuid.uuid4().hex[:8]}"
@@ -232,15 +236,18 @@ class LocalTempSandboxRunner:
         proposed_patch: str,
         retry_count: int,
         on_log: LogCallback | None = None,
+        test_command: str = "",
     ) -> SandboxRunResult:
         async with self.semaphore:
-            return await self._run_isolated_copy(repo_path, proposed_patch, on_log)
+            return await self._run_isolated_copy(repo_path, proposed_patch, on_log, test_command=test_command)
 
     async def _run_isolated_copy(
         self,
         repo_path: Path,
         proposed_patch: str,
         on_log: LogCallback | None,
+        *,
+        test_command: str = "",
     ) -> SandboxRunResult:
         started = time.perf_counter()
         exec_id = f"exec_{uuid.uuid4().hex[:8]}"
@@ -254,6 +261,7 @@ class LocalTempSandboxRunner:
 
         temp_dir = Path(tempfile.mkdtemp(prefix=f"prwb_{exec_id}_"))
         exit_code = 1
+        proc: asyncio.subprocess.Process | None = None
         try:
             work_dir = temp_dir / "repo"
             shutil.copytree(
@@ -276,22 +284,29 @@ class LocalTempSandboxRunner:
                     exit_code = 2
                     return self._finalize(exec_id, container_id, exit_code, collected, started)
 
-            await _emit("$ pytest -q")
+            try:
+                profile = detect_test_profile(
+                    work_dir,
+                    custom_command=test_command,
+                    frozen=bool(getattr(sys, "frozen", False)),
+                    python_exe=sys.executable,
+                )
+            except ValueError as exc:
+                await _emit(f"[sandbox:{container_id}] invalid test_command: {exc}", "error")
+                return self._finalize(exec_id, container_id, 2, collected, started)
+
+            await _emit(f"$ {profile.display_cmd}  ({profile.language})")
             env = dict(os.environ)
             existing_pp = env.get("PYTHONPATH", "")
             env["PYTHONPATH"] = f"{work_dir}{os.pathsep}{existing_pp}" if existing_pp else str(work_dir)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-            if getattr(sys, "frozen", False):
-                cmd = [sys.executable, "--run-pytest", str(work_dir), "-q"]
-            else:
-                cmd = [sys.executable, "-m", "pytest", "-q"]
             extra_kwargs: dict[str, Any] = {}
             if sys.platform == "win32":
                 extra_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
 
             proc = await asyncio.create_subprocess_exec(
-                *cmd,
+                *profile.local_cmd,
                 cwd=str(work_dir),
                 env=env,
                 stdout=asyncio.subprocess.PIPE,
@@ -300,7 +315,7 @@ class LocalTempSandboxRunner:
             )
 
             async def _drain_stdout() -> None:
-                assert proc.stdout is not None
+                assert proc is not None and proc.stdout is not None
                 while True:
                     raw = await proc.stdout.readline()
                     if not raw:
@@ -319,6 +334,14 @@ class LocalTempSandboxRunner:
                     f"[sandbox:{container_id}] execution timed out after {self.timeout_seconds}s; process killed",
                     "error",
                 )
+            except asyncio.CancelledError:
+                if proc.returncode is None:
+                    proc.kill()
+                    try:
+                        await asyncio.wait_for(proc.wait(), timeout=3.0)
+                    except Exception:
+                        pass
+                raise
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -360,6 +383,7 @@ class DockerSandboxRunner:
         nano_cpus: int = 1_000_000_000,
         pids_limit: int = 64,
         forbid_test_modification: bool = True,
+        auto_build_deps_image: bool = False,
         client_factory: DockerClientFactory | None = None,
     ) -> None:
         self.image = image
@@ -370,6 +394,7 @@ class DockerSandboxRunner:
         self.nano_cpus = nano_cpus
         self.pids_limit = pids_limit
         self.forbid_test_modification = forbid_test_modification
+        self.auto_build_deps_image = auto_build_deps_image
         self._client_factory = client_factory
 
     def _create_client(self) -> Any:
@@ -379,6 +404,58 @@ class DockerSandboxRunner:
 
         return docker.from_env()
 
+    def _resolve_execution_image(self, client: Any, repo_path: Path) -> str:
+        """Optionally build & cache a two-stage dependency image (prwb-deps:<sha>) while keeping runtime offline."""
+        if not self.auto_build_deps_image:
+            return self.image
+        req_file = repo_path / "requirements.txt"
+        pyproject = repo_path / "pyproject.toml"
+        if not req_file.is_file() and not pyproject.is_file():
+            return self.image
+
+        hasher = hashlib.sha256()
+        hasher.update(self.image.encode("utf-8"))
+        if req_file.is_file():
+            hasher.update(b"\nreq:")
+            hasher.update(req_file.read_bytes())
+        elif pyproject.is_file():
+            hasher.update(b"\npyproject:")
+            hasher.update(pyproject.read_bytes())
+        deps_tag = f"prwb-deps:{hasher.hexdigest()[:12]}"
+
+        images_api = getattr(client, "images", None)
+        if images_api is None:
+            return self.image
+        try:
+            images_api.get(deps_tag)
+            return deps_tag
+        except Exception:
+            pass
+
+        build_dir = Path(tempfile.mkdtemp(prefix="prwb_deps_build_"))
+        try:
+            if req_file.is_file():
+                shutil.copy2(req_file, build_dir / "requirements.txt")
+                dockerfile = (
+                    f"FROM {self.image}\n"
+                    "COPY requirements.txt /tmp/requirements.txt\n"
+                    "RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm -f /tmp/requirements.txt\n"
+                )
+            else:
+                shutil.copy2(pyproject, build_dir / "pyproject.toml")
+                dockerfile = (
+                    f"FROM {self.image}\n"
+                    "COPY pyproject.toml /tmp/pyproject.toml\n"
+                    "RUN pip install --no-cache-dir /tmp || true\n"
+                )
+            (build_dir / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+            images_api.build(path=str(build_dir), tag=deps_tag, rm=True)
+            return deps_tag
+        except Exception:
+            return self.image
+        finally:
+            shutil.rmtree(build_dir, ignore_errors=True)
+
     async def run_pytest(
         self,
         *,
@@ -386,16 +463,36 @@ class DockerSandboxRunner:
         proposed_patch: str,
         retry_count: int,
         on_log: LogCallback | None = None,
+        test_command: str = "",
     ) -> SandboxRunResult:
         loop = asyncio.get_running_loop()
+        cancel_event = threading.Event()
+        active_container: list[Any] = [None]
         async with self.semaphore:
-            result, streamed_live = await asyncio.to_thread(
-                self._run_container_sync,
-                repo_path,
-                proposed_patch,
-                loop,
-                on_log,
-            )
+            try:
+                result, streamed_live = await asyncio.to_thread(
+                    self._run_container_sync,
+                    repo_path,
+                    proposed_patch,
+                    loop,
+                    on_log,
+                    test_command,
+                    cancel_event,
+                    active_container,
+                )
+            except asyncio.CancelledError:
+                cancel_event.set()
+                container = active_container[0]
+                if container is not None:
+                    try:
+                        container.kill()
+                    except Exception:
+                        pass
+                    try:
+                        container.remove(force=True)
+                    except Exception:
+                        pass
+                raise
 
         if on_log is not None and not streamed_live:
             for line in result.trimmed_logs.splitlines():
@@ -418,9 +515,31 @@ class DockerSandboxRunner:
         proposed_patch: str,
         loop: asyncio.AbstractEventLoop | None,
         on_log: LogCallback | None,
+        test_command: str = "",
+        cancel_event: threading.Event | None = None,
+        active_container: list[Any] | None = None,
     ) -> tuple[SandboxRunResult, bool]:
         started = time.perf_counter()
         exec_id = f"exec_{uuid.uuid4().hex[:8]}"
+
+        try:
+            profile = detect_test_profile(repo_path, custom_command=test_command, frozen=False)
+        except ValueError as exc:
+            raw_logs = f"Invalid test_command rejected before container launch: {exc}"
+            trim_result = trim_and_archive_log(raw_logs, archive_dir=self.archive_dir, exec_id=exec_id)
+            duration_ms = max(1, int((time.perf_counter() - started) * 1000))
+            return (
+                SandboxRunResult(
+                    exec_id=exec_id,
+                    container_id="rejected-before-launch",
+                    exit_code=2,
+                    raw_logs=raw_logs,
+                    trimmed_logs=trim_result.trimmed_text,
+                    archive_path=trim_result.archive_path,
+                    duration_ms=duration_ms,
+                ),
+                False,
+            )
 
         env: dict[str, str] = {
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -458,12 +577,13 @@ class DockerSandboxRunner:
             shell_cmd = (
                 f"{copy_cmd} && cd /tmp/work && "
                 "python -c \"import base64,os; exec(base64.b64decode(os.environ['PATCH_HELPER_B64']).decode('utf-8'))\" && "
-                "python -m pytest -q"
+                f"{profile.docker_cmd}"
             )
         else:
-            shell_cmd = f"{copy_cmd} && cd /tmp/work && python -m pytest -q"
+            shell_cmd = f"{copy_cmd} && cd /tmp/work && {profile.docker_cmd}"
 
         client = self._create_client()
+        exec_image = self._resolve_execution_image(client, repo_path)
         container = None
         container_id = "unstarted"
         streamed_live = False
@@ -480,8 +600,10 @@ class DockerSandboxRunner:
                     pass
 
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Execution cancelled before container start.")
             container = client.containers.run(
-                image=self.image,
+                image=exec_image,
                 command=["sh", "-c", shell_cmd],
                 detach=True,
                 network_disabled=True,
@@ -495,6 +617,8 @@ class DockerSandboxRunner:
                 volumes={str(repo_path.resolve()): {"bind": "/src", "mode": "ro"}},
                 environment=env,
             )
+            if active_container is not None:
+                active_container[0] = container
             container_id = str(getattr(container, "short_id", "unknown"))
 
             if self._supports_streaming_logs(container):

@@ -44,7 +44,12 @@ from app.llm.client import OpenAICompatibleLLMClient  # noqa: E402
 from app.llm.settings_service import LLMSettingsService  # noqa: E402
 from app.mcp_tools.git_server import SafeRepoToolBox  # noqa: E402
 from app.sandbox.docker_runner import LocalTempSandboxRunner  # noqa: E402
-from app.sandbox.patch_utils import PatchValidationError, validate_unified_patch  # noqa: E402
+from app.sandbox.patch_utils import (  # noqa: E402
+    PatchApplyError,
+    PatchValidationError,
+    build_unified_diff_from_edits,
+    validate_unified_patch,
+)
 
 
 @dataclass
@@ -141,23 +146,27 @@ async def eval_single_case(
         )
         single_tokens += proposal.tokens_used
         try:
-            validate_unified_patch(proposal.patch_diff, forbid_test_modification=True)
-            verify = await runner.run_pytest(repo_path=case_dir, proposed_patch=proposal.patch_diff, retry_count=1)
+            compiled_patch = (
+                build_unified_diff_from_edits(case_dir, proposal.edits, forbid_test_modification=True)
+                if proposal.edits
+                else proposal.patch_diff
+            )
+            validate_unified_patch(compiled_patch, forbid_test_modification=True)
+            verify = await runner.run_pytest(repo_path=case_dir, proposed_patch=compiled_patch, retry_count=1)
             single_passed = verify.exit_code == 0
             if not single_passed:
                 single_error = f"pytest exit={verify.exit_code}"
-        except PatchValidationError as exc:
+        except (PatchValidationError, PatchApplyError) as exc:
             single_error = f"validation: {exc}"
     except Exception as exc:
         single_error = str(exc)
 
-    # ---- Strategy B: Multi-Agent Workbench loop (AST + Review + Sandbox feedback + 4k log trimming, up to max_retries) ----
+    # ---- Strategy B: Multi-Agent Workbench loop (AST + Review + Sandbox feedback + Reflection + Search/Replace edits) ----
     ma_passed = False
     ma_retries = 0
     ma_tokens = 0
     ma_reason: str | None = None
     try:
-        # Reuse review issues & tokens to compare fairly on the same review step.
         review_b = await llm.review_code(
             pr_id=meta["id"],
             changed_files=parsed.to_changed_files(),
@@ -169,6 +178,7 @@ async def eval_single_case(
         current_logs = baseline.trimmed_logs
         error_hashes: list[str] = [compute_error_hash(current_logs)]
         prev_error: str | None = None
+        repair_history: list[dict[str, object]] = []
 
         for attempt in range(max_retries):
             ma_retries = attempt + 1
@@ -180,19 +190,33 @@ async def eval_single_case(
                 ast_contexts=ast_contexts,
                 previous_error=prev_error,
                 source_contexts=sources,
+                repair_history=repair_history[-2:] or None,
             )
             ma_tokens += proposal_b.tokens_used
 
             try:
-                validate_unified_patch(proposal_b.patch_diff, forbid_test_modification=True)
-            except PatchValidationError as exc:
-                prev_error = f"Patch rejected by guardrail: {exc}"
+                compiled_b = (
+                    build_unified_diff_from_edits(case_dir, proposal_b.edits, forbid_test_modification=True)
+                    if proposal_b.edits
+                    else proposal_b.patch_diff
+                )
+                validate_unified_patch(compiled_b, forbid_test_modification=True)
+            except (PatchValidationError, PatchApplyError) as exc:
+                prev_error = f"Patch rejected/failed to compile: {exc}"
                 ma_reason = prev_error
+                repair_history.append(
+                    {
+                        "attempt": ma_retries,
+                        "summary": proposal_b.summary,
+                        "patch": (proposal_b.patch_diff or json.dumps(proposal_b.edits, ensure_ascii=False))[:1600],
+                        "error": prev_error,
+                    }
+                )
                 continue
 
             run_res = await runner.run_pytest(
                 repo_path=case_dir,
-                proposed_patch=proposal_b.patch_diff,
+                proposed_patch=compiled_b,
                 retry_count=ma_retries,
             )
             raw_log_chars += len(run_res.raw_logs)
@@ -204,7 +228,15 @@ async def eval_single_case(
                 break
 
             current_logs = run_res.trimmed_logs
-            prev_error = f"Previous patch failed in sandbox (exit={run_res.exit_code}). Check exact line numbers and test assertion."
+            prev_error = f"Previous patch failed in sandbox (exit={run_res.exit_code}). Re-check failing assertion carefully."
+            repair_history.append(
+                {
+                    "attempt": ma_retries,
+                    "summary": proposal_b.summary,
+                    "patch": compiled_b[:2000],
+                    "error": current_logs[:1500],
+                }
+            )
             h = compute_error_hash(current_logs)
             error_hashes.append(h)
             if len(error_hashes) >= 2 and error_hashes[-1] == error_hashes[-2]:

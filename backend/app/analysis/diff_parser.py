@@ -10,29 +10,21 @@ from app.api.schemas import ChangedFile, RiskLevel
 _FILE_HEADER_RE = re.compile(r"^\+\+\+\s+(?:b/)?(.+)$")
 _HUNK_HEADER_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@")
 
-HIGH_RISK_PATTERNS = (
-    "auth",
-    "jwt",
-    "token",
-    "perm",
-    "security",
-    "secret",
-    "crypto",
-    "sql",
-    "exec",
-    "subprocess",
-    "sandbox",
-    "middleware",
+_HIGH_RISK_PATH_RE = re.compile(
+    r"(?:^|[/._-])(auth|jwt|perm|permission|security|secret|crypto|sql|sandbox|middleware)(?:$|[/._-])",
+    re.IGNORECASE,
 )
-MEDIUM_RISK_PATTERNS = (
-    "api",
-    "router",
-    "service",
-    "db",
-    "repo",
-    "cache",
-    "workflow",
-    "state",
+_MEDIUM_RISK_PATH_RE = re.compile(
+    r"(?:^|[/._-])(api|router|service|db|repo|cache|workflow|state)(?:$|[/._-])",
+    re.IGNORECASE,
+)
+_HIGH_RISK_CONTENT_RE = re.compile(
+    r"\b("
+    r"eval|exec|subprocess\.\w+|os\.system|pickle\.loads|yaml\.load|"
+    r"jwt\.\w+|hmac\.\w+|is_token_expired|password_hash|verify_password|"
+    r"check_password|verify\s*=\s*False|shell\s*=\s*True"
+    r")\b",
+    re.IGNORECASE,
 )
 
 
@@ -75,26 +67,105 @@ def compute_diff_hash(raw_diff: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def classify_file_risk(file_path: str, content_sample: str = "") -> RiskLevel:
-    lower_path = file_path.lower()
-    lower_sample = content_sample.lower()
+def _extract_added_lines(content_sample: str) -> str:
+    lines = content_sample.splitlines()
+    added = [line[1:] for line in lines if line.startswith("+") and not line.startswith("+++")]
+    if added:
+        return "\n".join(added)
+    # Support direct callers passing raw code snippets without unified diff `+` prefixes.
+    has_diff_markers = any(line.startswith(("@@ ", "--- ", "+++ ")) for line in lines)
+    return "" if has_diff_markers else content_sample
 
-    if Path(lower_path).name.startswith("test_") or "/tests/" in f"/{lower_path}":
+
+def classify_file_risk(file_path: str, content_sample: str = "") -> RiskLevel:
+    lower_path = file_path.replace("\\", "/").lower()
+
+    if Path(lower_path).name.startswith("test_") or "/tests/" in f"/{lower_path}" or lower_path.endswith("_test.py"):
         return "low"
 
-    if any(k in lower_path for k in HIGH_RISK_PATTERNS) or any(
-        token in lower_sample for token in ("subprocess.", "eval(", "exec(", "token", "password", "is_token_expired")
-    ):
+    added_code = _extract_added_lines(content_sample)
+    if _HIGH_RISK_PATH_RE.search(lower_path) or (added_code and _HIGH_RISK_CONTENT_RE.search(added_code)):
         return "high"
 
-    if any(k in lower_path for k in MEDIUM_RISK_PATTERNS):
+    if _MEDIUM_RISK_PATH_RE.search(lower_path):
         return "medium"
 
     return "low"
 
 
+def _split_file_diff_by_hunks(hunks_text: str, max_chunk_chars: int) -> list[str]:
+    """Chunk a single file diff along @@ hunk boundaries without splitting mid-hunk whenever possible."""
+    if len(hunks_text) <= max_chunk_chars:
+        return [hunks_text]
+
+    lines = hunks_text.splitlines()
+    header_lines: list[str] = []
+    hunks: list[list[str]] = []
+    current_hunk: list[str] | None = None
+
+    for line in lines:
+        if _HUNK_HEADER_RE.match(line):
+            current_hunk = [line]
+            hunks.append(current_hunk)
+        elif current_hunk is None:
+            header_lines.append(line)
+        else:
+            current_hunk.append(line)
+
+    if not hunks:
+        return _split_by_lines(hunks_text, "", max_chunk_chars)
+
+    header_prefix = ("\n".join(header_lines) + "\n") if header_lines else ""
+    chunks: list[str] = []
+    acc_hunks: list[str] = []
+    acc_len = len(header_prefix)
+
+    for hunk_lines in hunks:
+        hunk_str = "\n".join(hunk_lines)
+        if len(header_prefix) + len(hunk_str) > max_chunk_chars:
+            if acc_hunks:
+                chunks.append(header_prefix + "\n".join(acc_hunks))
+                acc_hunks = []
+                acc_len = len(header_prefix)
+            chunks.extend(_split_by_lines(hunk_str, header_prefix, max_chunk_chars))
+            continue
+
+        added_len = len(hunk_str) + (1 if acc_hunks else 0)
+        if acc_hunks and acc_len + added_len > max_chunk_chars:
+            chunks.append(header_prefix + "\n".join(acc_hunks))
+            acc_hunks = [hunk_str]
+            acc_len = len(header_prefix) + len(hunk_str)
+        else:
+            acc_hunks.append(hunk_str)
+            acc_len += added_len
+
+    if acc_hunks:
+        chunks.append(header_prefix + "\n".join(acc_hunks))
+
+    return chunks
+
+
+def _split_by_lines(body: str, prefix: str, max_chunk_chars: int) -> list[str]:
+    budget = max(200, max_chunk_chars - len(prefix))
+    chunks: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+    for line in body.splitlines():
+        line_len = len(line) + 1
+        if buf and buf_len + line_len > budget:
+            chunks.append(prefix + "\n".join(buf))
+            buf = [line]
+            buf_len = line_len
+        else:
+            buf.append(line)
+            buf_len += line_len
+    if buf:
+        chunks.append(prefix + "\n".join(buf))
+    return chunks
+
+
 def parse_unified_diff(raw_diff: str, max_chunk_chars: int = 2400) -> ParsedPRDiff:
-    """Parse git unified diff (or snapshot fallback) into structured per-file hunks and chunks."""
+    """Parse git unified diff (or snapshot fallback) into structured per-file hunks and hunk-aligned chunks."""
     diff_hash = compute_diff_hash(raw_diff)
     if not raw_diff.strip():
         return ParsedPRDiff(diff_hash=diff_hash, files=[], chunks=[])
@@ -173,10 +244,6 @@ def parse_unified_diff(raw_diff: str, max_chunk_chars: int = 2400) -> ParsedPRDi
     chunks: list[str] = []
     for item in parsed_files:
         text = item.hunks_text or f"File: {item.path}"
-        if len(text) <= max_chunk_chars:
-            chunks.append(text)
-        else:
-            for idx in range(0, len(text), max_chunk_chars):
-                chunks.append(text[idx : idx + max_chunk_chars])
+        chunks.extend(_split_file_diff_by_hunks(text, max_chunk_chars))
 
     return ParsedPRDiff(diff_hash=diff_hash, files=parsed_files, chunks=chunks)

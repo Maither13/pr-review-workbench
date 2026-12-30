@@ -96,6 +96,7 @@ class AppContainer:
             event_bus=self.event_bus,
             toolbox=self.toolbox,
             cache=self.cache,
+            llm_settings=self.llm_settings,
             cache_ttl_seconds=self.settings.cache_ttl_seconds,
             forbid_test_modification=self.settings.forbid_test_modification,
             auto_apply_on_approve=self.settings.auto_apply_on_approve,

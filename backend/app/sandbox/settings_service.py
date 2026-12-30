@@ -115,12 +115,14 @@ class DynamicSandboxRunner:
         proposed_patch: str,
         retry_count: int,
         on_log: LogCallback | None = None,
+        test_command: str = "",
     ) -> SandboxRunResult:
         return await self._inner.run_pytest(
             repo_path=repo_path,
             proposed_patch=proposed_patch,
             retry_count=retry_count,
             on_log=on_log,
+            test_command=test_command,
         )
 
 
@@ -263,6 +265,7 @@ class SandboxSettingsService:
                 nano_cpus=self._settings.sandbox_nano_cpus,
                 pids_limit=self._settings.sandbox_pids_limit,
                 forbid_test_modification=self._settings.forbid_test_modification,
+                auto_build_deps_image=resolved.auto_build_deps_image,
             )
         if resolved.mode == "local":
             return LocalTempSandboxRunner(

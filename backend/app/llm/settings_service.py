@@ -118,12 +118,14 @@ class DynamicLLMClient:
         changed_files,
         diff_chunks: list[str],
         ast_contexts: list[str] | None = None,
+        tool_executor=None,
     ) -> CodeReviewResult:
         return await self._inner.review_code(
             pr_id=pr_id,
             changed_files=changed_files,
             diff_chunks=diff_chunks,
             ast_contexts=ast_contexts,
+            tool_executor=tool_executor,
         )
 
     async def generate_patch(
@@ -136,6 +138,8 @@ class DynamicLLMClient:
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
         source_contexts: dict[str, str] | None = None,
+        repair_history=None,
+        tool_executor=None,
     ) -> PatchProposalResult:
         return await self._inner.generate_patch(
             pr_id=pr_id,
@@ -145,6 +149,8 @@ class DynamicLLMClient:
             ast_contexts=ast_contexts,
             previous_error=previous_error,
             source_contexts=source_contexts,
+            repair_history=repair_history,
+            tool_executor=tool_executor,
         )
 
 

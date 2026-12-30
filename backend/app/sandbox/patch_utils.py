@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping
 
 _HUNK_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
 
@@ -229,3 +231,110 @@ def apply_unified_patch_to_dir(
         target.write_text(updated_text, encoding="utf-8")
 
     return touched
+
+
+def _replace_block(content: str, search: str, replace: str, rel_path: str) -> str:
+    """Replace an exact (or trailing-whitespace-normalized) search block unambiguously."""
+    norm_search = search.replace("\r\n", "\n")
+    norm_replace = replace.replace("\r\n", "\n")
+    if not norm_search.strip():
+        raise PatchApplyError(f"Empty search block for {rel_path}.")
+    if norm_search == norm_replace:
+        raise PatchApplyError(f"Search and replace blocks are identical for {rel_path}.")
+
+    count = content.count(norm_search)
+    if count == 1:
+        return content.replace(norm_search, norm_replace, 1)
+    if count > 1:
+        raise PatchApplyError(
+            f"Search block matched {count} locations in {rel_path}; provide more surrounding context lines."
+        )
+
+    # Line-based fallback tolerating trailing whitespace drift.
+    orig_lines = content.splitlines()
+    search_lines = norm_search.splitlines()
+    replace_lines = norm_replace.splitlines()
+    span = len(search_lines)
+    if span == 0:
+        raise PatchApplyError(f"Empty search block for {rel_path}.")
+
+    trimmed_search = [ln.rstrip() for ln in search_lines]
+    matches: list[int] = []
+    for idx in range(0, len(orig_lines) - span + 1):
+        window = [ln.rstrip() for ln in orig_lines[idx : idx + span]]
+        if window == trimmed_search:
+            matches.append(idx)
+
+    if len(matches) == 1:
+        pos = matches[0]
+        next_lines = orig_lines[:pos] + replace_lines + orig_lines[pos + span :]
+        trailing = "\n" if content.endswith("\n") else ""
+        return "\n".join(next_lines) + trailing
+    if len(matches) > 1:
+        raise PatchApplyError(
+            f"Search block matched {len(matches)} locations in {rel_path}; provide more surrounding context lines."
+        )
+
+    preview = norm_search.splitlines()[0][:80] if norm_search.splitlines() else ""
+    raise PatchApplyError(f"Search block not found in {rel_path} (starts with: {preview!r}).")
+
+
+def build_unified_diff_from_edits(
+    repo_dir: Path,
+    edits: list[Mapping[str, str]],
+    *,
+    forbid_test_modification: bool = True,
+) -> str:
+    """Compile structured search/replace edit blocks into a validated standard unified diff."""
+    if not edits:
+        raise PatchValidationError("Structured edits list is empty.")
+
+    resolved_root = repo_dir.resolve()
+    file_states: dict[str, tuple[str, str]] = {}
+    file_order: list[str] = []
+
+    for edit in edits:
+        rel_path = _normalize_diff_path(str(edit.get("file_path") or edit.get("path") or ""))
+        _validate_rel_path(rel_path, forbid_test_modification=forbid_test_modification)
+
+        target = (resolved_root / rel_path).resolve()
+        if not target.is_relative_to(resolved_root):
+            raise PatchValidationError(f"Resolved edit target escapes root: {rel_path}")
+        if not target.is_file():
+            raise PatchApplyError(f"Edit target file does not exist: {rel_path}")
+
+        if rel_path not in file_states:
+            original = target.read_text(encoding="utf-8").replace("\r\n", "\n")
+            file_states[rel_path] = (original, original)
+            file_order.append(rel_path)
+
+        orig_text, cur_text = file_states[rel_path]
+        updated = _replace_block(
+            cur_text,
+            str(edit.get("search", "")),
+            str(edit.get("replace", "")),
+            rel_path,
+        )
+        file_states[rel_path] = (orig_text, updated)
+
+    diff_sections: list[str] = []
+    for rel_path in file_order:
+        orig_text, updated_text = file_states[rel_path]
+        if orig_text == updated_text:
+            continue
+        diff_lines = list(
+            difflib.unified_diff(
+                orig_text.splitlines(),
+                updated_text.splitlines(),
+                fromfile=f"a/{rel_path}",
+                tofile=f"b/{rel_path}",
+                lineterm="",
+                n=3,
+            )
+        )
+        if diff_lines:
+            diff_sections.append("\n".join(diff_lines))
+
+    unified = "\n".join(diff_sections) + ("\n" if diff_sections else "")
+    validate_unified_patch(unified, forbid_test_modification=forbid_test_modification)
+    return unified

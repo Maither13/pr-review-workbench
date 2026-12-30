@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 from app.api.schemas import ChangedFile, ReviewIssue
@@ -34,6 +36,8 @@ class PRGraphState(BaseModel):
     patch_summary: str = ""
     patch_validation_error: str | None = None
     instruction_override: str = ""
+    repair_history: list[dict[str, Any]] = Field(default_factory=list)
+    tool_observations: list[str] = Field(default_factory=list)
 
     token_used: int = 0
     token_budget: int = 12000

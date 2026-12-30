@@ -4,9 +4,9 @@ import asyncio
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 from urllib.parse import urlparse
 
 import httpx
@@ -16,6 +16,50 @@ from app.api.schemas import ChangedFile, ReviewIssue
 _MEIPASS = getattr(sys, "_MEIPASS", None)
 PROMPTS_DIR = (Path(_MEIPASS) / "prompts") if _MEIPASS else (Path(__file__).resolve().parent.parent.parent / "prompts")
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+ToolExecutor = Callable[[str, dict[str, Any]], str]
+MAX_TOOL_RESULT_CHARS = 4000
+
+READONLY_REPO_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "read_repo_file",
+            "description": "Read a file inside the current repository (read-only) to inspect cross-file definitions or callers.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "rel_path": {"type": "string", "description": "Relative path inside the repository."},
+                    "max_lines": {"type": "integer", "default": 160, "minimum": 1, "maximum": 300},
+                },
+                "required": ["rel_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_symbol",
+            "description": "Search for a symbol name across repository source files (read-only).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Symbol or identifier to search for."},
+                    "rel_dir": {"type": "string", "default": ".", "description": "Subdirectory relative to repo root."},
+                },
+                "required": ["symbol"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_git_status",
+            "description": "Check read-only git status --short for the repository.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
 
 
 @dataclass(frozen=True)
@@ -29,6 +73,7 @@ class DiffPlanResult:
 class CodeReviewResult:
     issues: list[ReviewIssue]
     tokens_used: int
+    tool_observations: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -36,6 +81,8 @@ class PatchProposalResult:
     patch_diff: str
     summary: str
     tokens_used: int
+    edits: list[dict[str, str]] = field(default_factory=list)
+    tool_observations: list[str] = field(default_factory=list)
 
 
 class LLMClient(Protocol):
@@ -54,6 +101,7 @@ class LLMClient(Protocol):
         changed_files: list[ChangedFile],
         diff_chunks: list[str],
         ast_contexts: list[str] | None = None,
+        tool_executor: ToolExecutor | None = None,
     ) -> CodeReviewResult: ...
 
     async def generate_patch(
@@ -66,6 +114,8 @@ class LLMClient(Protocol):
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
         source_contexts: dict[str, str] | None = None,
+        repair_history: list[dict[str, Any]] | None = None,
+        tool_executor: ToolExecutor | None = None,
     ) -> PatchProposalResult: ...
 
 
@@ -122,6 +172,21 @@ def _estimate_tokens(text_a: str, text_b: str) -> int:
     return max(1, (len(text_a) + len(text_b)) // 4)
 
 
+def _normalize_edits(raw_edits: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_edits, list):
+        return []
+    result: list[dict[str, str]] = []
+    for item in raw_edits:
+        if not isinstance(item, dict):
+            continue
+        file_path = str(item.get("file_path") or item.get("path") or "").strip()
+        search = item.get("search")
+        replace = item.get("replace")
+        if file_path and isinstance(search, str) and isinstance(replace, str) and search:
+            result.append({"file_path": file_path, "search": search, "replace": replace})
+    return result
+
+
 class MockLLMClient:
     """Zero-cost deterministic LLM mock for local workbench runs and automated tests."""
 
@@ -163,6 +228,7 @@ class MockLLMClient:
         changed_files: list[ChangedFile],
         diff_chunks: list[str],
         ast_contexts: list[str] | None = None,
+        tool_executor: ToolExecutor | None = None,
     ) -> CodeReviewResult:
         if self.step_delay_seconds > 0:
             await asyncio.sleep(self.step_delay_seconds)
@@ -194,6 +260,8 @@ class MockLLMClient:
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
         source_contexts: dict[str, str] | None = None,
+        repair_history: list[dict[str, Any]] | None = None,
+        tool_executor: ToolExecutor | None = None,
     ) -> PatchProposalResult:
         if self.step_delay_seconds > 0:
             await asyncio.sleep(self.step_delay_seconds)
@@ -210,7 +278,7 @@ def _is_loopback_base_url(url: str) -> bool:
 
 
 class OpenAICompatibleLLMClient:
-    """OpenAI-compatible async client with JSON extraction, schema retry, and transport injection."""
+    """OpenAI-compatible async client with JSON extraction, bounded read-only tool loop, and reflection support."""
 
     def __init__(
         self,
@@ -220,6 +288,7 @@ class OpenAICompatibleLLMClient:
         model: str,
         timeout_seconds: float = 60.0,
         max_parse_retries: int = 2,
+        max_tool_calls: int = 4,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -227,61 +296,188 @@ class OpenAICompatibleLLMClient:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.max_parse_retries = max_parse_retries
+        self.max_tool_calls = max_tool_calls
         self._transport = transport
 
     def _load_prompt(self, name: str) -> str:
         prompt_path = PROMPTS_DIR / f"{name}.md"
         return prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else ""
 
-    async def _chat_json(self, system_prompt: str, user_prompt: str) -> tuple[dict[str, Any], int]:
+    def _build_headers(self) -> dict[str, str]:
         if not self.api_key and not _is_loopback_base_url(self.base_url):
             raise RuntimeError("LLM_API_KEY is required when LLM_PROVIDER=openai_compatible.")
-
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        messages = [
+        return headers
+
+    async def _chat_json_messages(
+        self,
+        client: httpx.AsyncClient,
+        headers: dict[str, str],
+        messages: list[dict[str, Any]],
+        user_prompt_len_ref: str,
+        initial_tokens: int = 0,
+    ) -> tuple[dict[str, Any], int]:
+        total_tokens = initial_tokens
+        last_error: Exception | None = None
+
+        for attempt in range(self.max_parse_retries + 1):
+            payload = {
+                "model": self.model,
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"},
+                "messages": messages,
+            }
+            resp = await client.post(
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+
+            content = str(body["choices"][0]["message"].get("content") or "")
+            usage_tokens = int(body.get("usage", {}).get("total_tokens") or 0)
+            total_tokens += usage_tokens or _estimate_tokens(user_prompt_len_ref, content)
+
+            try:
+                return extract_json_object(content), total_tokens
+            except (ValueError, json.JSONDecodeError) as exc:
+                last_error = exc
+                if attempt >= self.max_parse_retries:
+                    break
+                messages.append({"role": "assistant", "content": content})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": f"上一次输出无法解析为合法 JSON 对象（{exc}）。请仅返回严格合法的 JSON。",
+                    }
+                )
+
+        raise ValueError(f"LLM failed to produce valid JSON after retries: {last_error}")
+
+    async def _chat_json(self, system_prompt: str, user_prompt: str) -> tuple[dict[str, Any], int]:
+        headers = self._build_headers()
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self._transport) as client:
+            return await self._chat_json_messages(client, headers, messages, user_prompt)
+
+    async def _chat_with_readonly_tools(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        tool_executor: ToolExecutor | None,
+    ) -> tuple[dict[str, Any], int, list[str]]:
+        if tool_executor is None or self.max_tool_calls <= 0:
+            data, tokens = await self._chat_json(system_prompt, user_prompt)
+            return data, tokens, []
+
+        headers = self._build_headers()
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ]
         total_tokens = 0
-        last_error: Exception | None = None
+        observations: list[str] = []
+        calls_used = 0
 
         async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self._transport) as client:
-            for attempt in range(self.max_parse_retries + 1):
+            while calls_used < self.max_tool_calls:
                 payload = {
                     "model": self.model,
                     "temperature": 0.1,
-                    "response_format": {"type": "json_object"},
                     "messages": messages,
+                    "tools": READONLY_REPO_TOOLS,
+                    "tool_choice": "auto",
                 }
                 resp = await client.post(
                     f"{self.base_url}/chat/completions",
                     headers=headers,
                     json=payload,
                 )
+                if resp.status_code in {400, 422} and not observations:
+                    # Graceful downgrade for providers/proxies without OpenAI tool-calling support.
+                    data, tokens = await self._chat_json_messages(
+                        client, headers, messages, user_prompt, initial_tokens=total_tokens
+                    )
+                    return data, tokens, []
+
                 resp.raise_for_status()
                 body = resp.json()
-
-                content = str(body["choices"][0]["message"]["content"])
+                message = body["choices"][0]["message"]
+                content = str(message.get("content") or "")
+                tool_calls = message.get("tool_calls") or []
                 usage_tokens = int(body.get("usage", {}).get("total_tokens") or 0)
                 total_tokens += usage_tokens or _estimate_tokens(user_prompt, content)
 
-                try:
-                    return extract_json_object(content), total_tokens
-                except (ValueError, json.JSONDecodeError) as exc:
-                    last_error = exc
-                    if attempt >= self.max_parse_retries:
-                        break
-                    messages.append({"role": "assistant", "content": content})
+                if not tool_calls:
+                    try:
+                        return extract_json_object(content), total_tokens, observations
+                    except (ValueError, json.JSONDecodeError) as exc:
+                        messages.append({"role": "assistant", "content": content})
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": f"上一次输出无法解析为合法 JSON 对象（{exc}）。请仅返回严格合法的 JSON。",
+                            }
+                        )
+                        data, tokens = await self._chat_json_messages(
+                            client, headers, messages, user_prompt, initial_tokens=total_tokens
+                        )
+                        return data, tokens, observations
+
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": message.get("content") or "",
+                        "tool_calls": tool_calls,
+                    }
+                )
+                for tc in tool_calls:
+                    if calls_used >= self.max_tool_calls:
+                        tool_output = "Tool call budget exhausted; output final JSON response now."
+                    else:
+                        calls_used += 1
+                        fn = tc.get("function") or {}
+                        fn_name = str(fn.get("name") or "")
+                        raw_args = fn.get("arguments") or "{}"
+                        try:
+                            parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                            if not isinstance(parsed_args, dict):
+                                parsed_args = {}
+                        except Exception:
+                            parsed_args = {}
+                        try:
+                            tool_output = str(tool_executor(fn_name, parsed_args))
+                        except Exception as exc:
+                            tool_output = f"Tool error ({fn_name}): {exc}"
+                        if len(tool_output) > MAX_TOOL_RESULT_CHARS:
+                            tool_output = tool_output[:MAX_TOOL_RESULT_CHARS] + "\n...[truncated]"
+                        observations.append(f"{fn_name}({json.dumps(parsed_args, ensure_ascii=False)[:120]})")
+
                     messages.append(
                         {
-                            "role": "user",
-                            "content": f"上一次输出无法解析为合法 JSON 对象（{exc}）。请仅返回严格合法的 JSON。",
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or f"call_{calls_used}"),
+                            "content": tool_output,
                         }
                     )
 
-        raise ValueError(f"LLM failed to produce valid JSON after retries: {last_error}")
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "工具查询已完成，请立即输出最终严格合法的 JSON 对象，不要再调用工具。",
+                }
+            )
+            data, tokens = await self._chat_json_messages(
+                client, headers, messages, user_prompt, initial_tokens=total_tokens
+            )
+            return data, tokens, observations
 
     async def plan_diff(
         self,
@@ -310,9 +506,10 @@ class OpenAICompatibleLLMClient:
         changed_files: list[ChangedFile],
         diff_chunks: list[str],
         ast_contexts: list[str] | None = None,
+        tool_executor: ToolExecutor | None = None,
     ) -> CodeReviewResult:
         ast_block = "\n".join(ast_contexts or []) or "none"
-        data, tokens = await self._chat_json(
+        data, tokens, observations = await self._chat_with_readonly_tools(
             self._load_prompt("reviewer"),
             (
                 f"PR: {pr_id}\nAST Context:\n{ast_block}\n"
@@ -323,9 +520,10 @@ class OpenAICompatibleLLMClient:
                 'Return strict JSON: {"issues": [{"file_path": "", "line": 1, "severity": "high|medium|low", '
                 '"title": "", "suggestion": ""}]}'
             ),
+            tool_executor=tool_executor,
         )
         issues = [ReviewIssue.model_validate(item) for item in data.get("issues", [])]
-        return CodeReviewResult(issues=issues, tokens_used=tokens)
+        return CodeReviewResult(issues=issues, tokens_used=tokens, tool_observations=observations)
 
     async def generate_patch(
         self,
@@ -337,6 +535,8 @@ class OpenAICompatibleLLMClient:
         ast_contexts: list[str] | None = None,
         previous_error: str | None = None,
         source_contexts: dict[str, str] | None = None,
+        repair_history: list[dict[str, Any]] | None = None,
+        tool_executor: ToolExecutor | None = None,
     ) -> PatchProposalResult:
         ast_block = "\n".join(ast_contexts or []) or "none"
         source_block = (
@@ -344,20 +544,41 @@ class OpenAICompatibleLLMClient:
             if source_contexts
             else "none"
         )
-        feedback_block = f"\nPrevious Patch Rejection Feedback:\n{previous_error}\n" if previous_error else ""
-        data, tokens = await self._chat_json(
+        history_block = ""
+        if repair_history:
+            entries: list[str] = []
+            for item in repair_history[-2:]:
+                entries.append(
+                    f"--- Prior Attempt #{item.get('attempt', '?')} ---\n"
+                    f"Summary: {item.get('summary', '')}\n"
+                    f"Patch tried:\n{str(item.get('patch', ''))[:1600]}\n"
+                    f"Observed Failure:\n{str(item.get('error', ''))[:1200]}"
+                )
+            history_block = (
+                "\nRepair History (DO NOT repeat these failed approaches; analyze why they failed):\n"
+                + "\n\n".join(entries)
+                + "\n"
+            )
+        feedback_block = f"\nPrevious Patch Rejection / Human Feedback:\n{previous_error}\n" if previous_error else ""
+
+        data, tokens, observations = await self._chat_with_readonly_tools(
             self._load_prompt("fixer"),
             (
                 f"PR: {pr_id}\nRetry: {retry_count}\nAST Context:\n{ast_block}\n"
-                f"Target Source Files (1-based line numbers; copy context lines verbatim without the 'NNN| ' prefix):\n"
+                f"Target Source Files (1-based line numbers; strip the 'NNN| ' prefix when writing search/replace blocks):\n"
                 f"{source_block}\n"
                 f"Issues: {[i.model_dump() for i in review_issues]}\n"
-                f"Pytest Logs:\n{trimmed_logs}{feedback_block}\n"
-                'Return strict JSON: {"summary": "...", "patch_diff": "--- a/...\\n+++ b/...\\n@@ ... @@\\n..."}'
+                f"Test Logs:\n{trimmed_logs}{history_block}{feedback_block}\n"
+                'Return strict JSON with structured search/replace edits (preferred): '
+                '{"summary": "...", "edits": [{"file_path": "auth.py", "search": "exact verbatim original lines", '
+                '"replace": "fixed replacement lines"}], "patch_diff": ""}'
             ),
+            tool_executor=tool_executor,
         )
         return PatchProposalResult(
             patch_diff=str(data.get("patch_diff", "")),
             summary=str(data.get("summary", "Auto-generated fix")),
             tokens_used=tokens,
+            edits=_normalize_edits(data.get("edits")),
+            tool_observations=observations,
         )

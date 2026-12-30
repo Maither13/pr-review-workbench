@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from langgraph.types import interrupt
 
@@ -12,17 +15,22 @@ from app.api.schemas import ChangedFile, ReviewIssue
 from app.db.repository import WorkbenchRepository
 from app.graph.edges import compute_error_hash, evaluate_circuit_breaker
 from app.graph.state import PRGraphState
-from app.llm.client import LLMClient
+from app.llm.client import LLMClient, ToolExecutor
 from app.mcp_tools.git_server import PathTraversalError, SafeRepoToolBox
 from app.sandbox.docker_runner import SandboxRunner
 from app.sandbox.patch_utils import (
     PatchApplyError,
     PatchValidationError,
     apply_unified_patch_to_dir,
+    build_unified_diff_from_edits,
     validate_unified_patch,
 )
 from app.services.cache import CacheBackend
 from app.services.event_bus import EventBus
+from app.services.github_pr import fetch_github_pr_diff, post_github_pr_review
+
+if TYPE_CHECKING:
+    from app.llm.settings_service import LLMSettingsService
 
 MAX_STORED_RAW_DIFF_CHARS = 200_000
 
@@ -35,6 +43,7 @@ class GraphNodeDeps:
     event_bus: EventBus
     toolbox: SafeRepoToolBox
     cache: CacheBackend
+    llm_settings: LLMSettingsService | None = None
     cache_ttl_seconds: int = 300
     forbid_test_modification: bool = True
     auto_apply_on_approve: bool = False
@@ -44,8 +53,18 @@ class GraphNodeDeps:
 _SEVERITY_RANK = {"high": 3, "medium": 2, "low": 1}
 
 
+async def _invoke_compat(fn: Any, **kwargs: Any) -> Any:
+    """Invoke an async dependency method forwarding only kwargs accepted by custom/test subclasses."""
+    try:
+        params = inspect.signature(fn).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        filtered = kwargs if has_var_kw else {k: v for k, v in kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        filtered = kwargs
+    return await fn(**filtered)
+
+
 def _dedupe_issues(issues: list[ReviewIssue]) -> list[ReviewIssue]:
-    # Keep at most one issue per (file_path, line), favoring higher severity then more detailed suggestion.
     by_loc: dict[tuple[str, int], ReviewIssue] = {}
     order: list[tuple[str, int]] = []
     for issue in issues:
@@ -67,6 +86,35 @@ def _is_test_path(rel_path: str) -> bool:
     return name.startswith("test_") or name.endswith("_test.py") or "/tests/" in f"/{rel_path.replace(chr(92), '/')}/"
 
 
+def _build_repo_tool_executor(repo_dir: Path) -> ToolExecutor:
+    """Create a strictly repo-scoped read-only tool executor backed by SafeRepoToolBox."""
+    scoped = SafeRepoToolBox(repo_dir)
+
+    def _execute(tool_name: str, args: dict[str, Any]) -> str:
+        if tool_name == "read_repo_file":
+            rel_path = str(args.get("rel_path") or "").strip()
+            max_lines = max(1, min(300, int(args.get("max_lines") or 160)))
+            target = scoped.resolve_safe_path(rel_path, allow_authorized_absolute=False)
+            if not target.is_file():
+                return f"File not found: {rel_path}"
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            return "\n".join(f"{idx:>4}| {ln}" for idx, ln in enumerate(lines[:max_lines], start=1))
+
+        if tool_name == "search_symbol":
+            symbol = str(args.get("symbol") or "").strip()
+            rel_dir = str(args.get("rel_dir") or ".").strip() or "."
+            scoped.resolve_safe_path(rel_dir, allow_authorized_absolute=False)
+            hits = scoped.search_symbol(symbol=symbol, rel_dir=rel_dir, max_hits=25)
+            return json.dumps(hits, ensure_ascii=False)
+
+        if tool_name == "get_git_status":
+            return scoped.get_git_status(".")
+
+        return f"Unsupported read-only tool: {tool_name}"
+
+    return _execute
+
+
 def _collect_target_sources(
     toolbox: SafeRepoToolBox,
     repo_rel_path: str,
@@ -76,7 +124,7 @@ def _collect_target_sources(
     max_files: int = 4,
     max_lines: int = 300,
 ) -> dict[str, str]:
-    """Read exact numbered lines of non-test target files so the fixer can emit valid Unified Diff hunks."""
+    """Read exact numbered lines of non-test target files so the fixer can emit exact edits or hunks."""
     candidates: list[str] = []
     for rel in [f.path for f in changed_files] + [i.file_path for i in review_issues]:
         norm = rel.replace("\\", "/").lstrip("./")
@@ -87,6 +135,8 @@ def _collect_target_sources(
     try:
         repo_dir = toolbox.resolve_safe_path(repo_rel_path)
     except PathTraversalError:
+        return sources
+    if not repo_dir.is_dir():
         return sources
     scoped = SafeRepoToolBox(repo_dir)
     for rel in candidates[:max_files]:
@@ -102,8 +152,47 @@ def _collect_target_sources(
     return sources
 
 
+def _format_github_review_body(state: PRGraphState, feedback: str) -> str:
+    lines = [
+        "### PR Review Workbench Automated Review",
+        "",
+        f"- **PR**: `{state.pr_id}`",
+        f"- **检出问题**: `{len(state.review_issues)}` 条",
+    ]
+    if state.patch_summary:
+        lines.append(f"- **建议修复**: {state.patch_summary}")
+    if feedback.strip():
+        lines.append(f"- **审批备注**: {feedback.strip()}")
+    if state.review_issues:
+        lines.append("")
+        lines.append("#### Findings")
+        for issue in state.review_issues[:10]:
+            lines.append(
+                f"- `[{issue.severity.upper()}]` `{issue.file_path}:{issue.line}` — **{issue.title}**: {issue.suggestion}"
+            )
+    if state.proposed_patch.strip():
+        lines.extend(["", "#### Proposed Patch", "```diff", state.proposed_patch.strip()[:6000], "```"])
+    return "\n".join(lines)
+
+
 def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
+    def _github_token() -> str:
+        if deps.llm_settings is not None:
+            return deps.llm_settings.config.github_token
+        return ""
+
+    def _resolve_local_repo_if_available(state: PRGraphState) -> Path | None:
+        if state.github_pr_url and state.repo_path == "remote":
+            return None
+        target = deps.toolbox.resolve_safe_path(state.repo_path)
+        if not target.is_dir():
+            if state.github_pr_url:
+                return None
+            raise FileNotFoundError(f"Repository directory not found: {state.repo_path}")
+        return target
+
     async def diff_planner(state: PRGraphState) -> dict[str, Any]:
+        source_label = state.github_pr_url or f"{state.repo_path} ({state.pr_id})"
         await deps.event_bus.publish(
             state.thread_id,
             "node_state",
@@ -111,17 +200,26 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 "node": "diff_planner",
                 "status": "running",
                 "retry": state.retry_count,
-                "summary": f"正在解析 {state.repo_path} ({state.pr_id}) 变更与 Python AST 依赖",
+                "summary": f"正在解析 {source_label} 变更与 Python AST 依赖",
             },
         )
-        target_repo = deps.toolbox.resolve_safe_path(state.repo_path)
-        if not target_repo.is_dir():
-            raise FileNotFoundError(f"Repository directory not found: {state.repo_path}")
-        raw_diff = deps.toolbox.get_pr_diff(repo_rel_path=state.repo_path, pr_id=state.pr_id)
+
+        target_repo = _resolve_local_repo_if_available(state)
+        if state.github_pr_url:
+            pr_data = await fetch_github_pr_diff(state.github_pr_url, token=_github_token())
+            raw_diff = pr_data.raw_diff
+        else:
+            assert target_repo is not None
+            raw_diff = deps.toolbox.get_pr_diff(
+                repo_rel_path=state.repo_path,
+                pr_id=state.pr_id,
+                diff_spec=state.diff_spec,
+            )
 
         stored_raw_diff = raw_diff[:MAX_STORED_RAW_DIFF_CHARS]
         parsed = parse_unified_diff(raw_diff)
-        cache_key = f"pr_plan:{state.repo_path}:{parsed.diff_hash}"
+        cache_scope = state.github_pr_url or f"{state.repo_path}:{state.diff_spec}"
+        cache_key = f"pr_plan:{cache_scope}:{parsed.diff_hash}"
         cached = await deps.cache.get_json(cache_key) if raw_diff.strip() else None
 
         if cached is not None:
@@ -205,6 +303,9 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
     async def code_reviewer(state: PRGraphState) -> dict[str, Any]:
         chunks = state.diff_chunks or [""]
         fanout_count = len(chunks)
+        target_repo = _resolve_local_repo_if_available(state)
+        tool_executor = _build_repo_tool_executor(target_repo) if target_repo is not None else None
+
         await deps.event_bus.publish(
             state.thread_id,
             "node_state",
@@ -215,20 +316,24 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 "summary": (
                     f"正在并发审查 {fanout_count} 个 Diff 切片（最大并发 {deps.reviewer_max_concurrency}）"
                     if fanout_count > 1
-                    else "正在结合 AST 上下文进行静态逻辑与安全边界审查"
+                    else "正在结合 AST 上下文与只读仓库工具进行静态逻辑与安全边界审查"
                 ),
             },
         )
 
+        observations = list(state.tool_observations)
         if fanout_count <= 1:
-            review = await deps.llm.review_code(
+            review = await _invoke_compat(
+                deps.llm.review_code,
                 pr_id=state.pr_id,
                 changed_files=state.changed_files,
                 diff_chunks=chunks,
                 ast_contexts=state.ast_contexts,
+                tool_executor=tool_executor,
             )
             all_issues = _dedupe_issues(review.issues)
             added_tokens = review.tokens_used
+            observations.extend(getattr(review, "tool_observations", ()))
         else:
             semaphore = asyncio.Semaphore(deps.reviewer_max_concurrency)
 
@@ -240,11 +345,13 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                     matched_ast = [
                         ctx for ctx in state.ast_contexts if any(f.path in ctx for f in matched_files)
                     ] or state.ast_contexts
-                    return await deps.llm.review_code(
+                    return await _invoke_compat(
+                        deps.llm.review_code,
                         pr_id=state.pr_id,
                         changed_files=matched_files,
                         diff_chunks=[chunk_text],
                         ast_contexts=matched_ast,
+                        tool_executor=tool_executor,
                     )
 
             batch_results = await asyncio.gather(*(_review_chunk(c) for c in chunks))
@@ -253,17 +360,18 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             for item in batch_results:
                 merged.extend(item.issues)
                 added_tokens += item.tokens_used
+                observations.extend(getattr(item, "tool_observations", ()))
             all_issues = _dedupe_issues(merged)
 
         token_used = state.token_used + added_tokens
 
-        # Escalate file risk badge if static reviewer identifies a high-severity issue.
         high_files = {issue.file_path for issue in all_issues if issue.severity == "high"}
         updated_files = [
             f.model_copy(update={"risk": "high"}) if f.path in high_files else f
             for f in state.changed_files
         ]
 
+        tool_note = f"（自主查阅 {len(observations) - len(state.tool_observations)} 次只读工具）" if len(observations) > len(state.tool_observations) else ""
         await deps.event_bus.publish(
             state.thread_id,
             "node_state",
@@ -272,17 +380,38 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 "status": "completed",
                 "retry": state.retry_count,
                 "chunks_reviewed": fanout_count,
-                "summary": f"并发审查 {fanout_count} 块完成，去重后检出 {len(all_issues)} 条审查问题",
+                "summary": f"并发审查 {fanout_count} 块完成，去重后检出 {len(all_issues)} 条审查问题{tool_note}",
                 "token_used": token_used,
             },
         )
         return {
             "changed_files": updated_files,
             "review_issues": all_issues,
+            "tool_observations": observations[-20:],
             "token_used": token_used,
         }
 
     async def sandbox_runner(state: PRGraphState) -> dict[str, Any]:
+        target_repo = _resolve_local_repo_if_available(state)
+        if target_repo is None and state.github_pr_url:
+            await deps.event_bus.publish(
+                state.thread_id,
+                "node_state",
+                {
+                    "node": "sandbox_runner",
+                    "status": "completed",
+                    "retry": state.retry_count,
+                    "exit_code": 0,
+                    "summary": "远程 GitHub PR 模式无本地代码副本，已跳过本地单测并直接进入人工审批",
+                },
+            )
+            return {
+                "test_exit_code": 0,
+                "trimmed_logs": "Remote GitHub PR review (local sandbox skipped).",
+                "circuit_breaker_reason": None,
+            }
+
+        assert target_repo is not None
         await deps.event_bus.publish(
             state.thread_id,
             "node_state",
@@ -291,16 +420,12 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 "status": "running",
                 "retry": state.retry_count,
                 "summary": (
-                    "隔离沙箱首次执行 pytest 基线验证"
+                    "隔离沙箱首次执行基线测试验证"
                     if state.retry_count == 0
-                    else f"第 {state.retry_count} 次应用补丁并回归执行 pytest"
+                    else f"第 {state.retry_count} 次应用补丁并回归执行测试"
                 ),
             },
         )
-
-        target_repo = deps.toolbox.resolve_safe_path(state.repo_path)
-        if not target_repo.is_dir():
-            raise FileNotFoundError(f"Repository directory not found: {state.repo_path}")
 
         async def _emit_log(line: str, level: str) -> None:
             await deps.event_bus.publish(
@@ -309,11 +434,13 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 {"line": line, "level": level, "retry": state.retry_count},
             )
 
-        result = await deps.sandbox.run_pytest(
+        result = await _invoke_compat(
+            deps.sandbox.run_pytest,
             repo_path=target_repo,
             proposed_patch=state.proposed_patch,
             retry_count=state.retry_count,
             on_log=_emit_log,
+            test_command=state.test_command,
         )
 
         await deps.repo.record_sandbox_execution(
@@ -327,8 +454,18 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         )
 
         next_hashes = list(state.error_hashes)
+        next_history = list(state.repair_history)
         if result.exit_code != 0:
             next_hashes.append(compute_error_hash(result.trimmed_logs))
+            if state.retry_count > 0 and state.proposed_patch.strip():
+                next_history.append(
+                    {
+                        "attempt": state.retry_count,
+                        "summary": state.patch_summary,
+                        "patch": state.proposed_patch[:2000],
+                        "error": result.trimmed_logs[:1500],
+                    }
+                )
 
         provisional_state = state.model_copy(
             update={
@@ -363,6 +500,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             "test_exit_code": result.exit_code,
             "trimmed_logs": result.trimmed_logs,
             "error_hashes": next_hashes,
+            "repair_history": next_history[-4:],
             "circuit_breaker_reason": breaker_reason,
         }
 
@@ -378,7 +516,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 "summary": (
                     f"第 {next_retry}/{state.max_retries} 轮自愈（含人工补充指令）：生成最小补丁"
                     if state.instruction_override
-                    else f"第 {next_retry}/{state.max_retries} 轮自愈：注入报错堆栈生成最小补丁"
+                    else f"第 {next_retry}/{state.max_retries} 轮自愈：结合历史反思与报错堆栈生成最小补丁"
                 ),
             },
         )
@@ -386,13 +524,16 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         feedback_parts = [p for p in (state.patch_validation_error, state.instruction_override) if p]
         previous_error = " | ".join(feedback_parts) if feedback_parts else None
 
+        target_repo = _resolve_local_repo_if_available(state)
+        tool_executor = _build_repo_tool_executor(target_repo) if target_repo is not None else None
         source_contexts = _collect_target_sources(
             deps.toolbox,
             state.repo_path,
             state.changed_files,
             state.review_issues,
         )
-        proposal = await deps.llm.generate_patch(
+        proposal = await _invoke_compat(
+            deps.llm.generate_patch,
             pr_id=state.pr_id,
             review_issues=state.review_issues,
             trimmed_logs=state.trimmed_logs,
@@ -400,24 +541,56 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             ast_contexts=state.ast_contexts,
             previous_error=previous_error,
             source_contexts=source_contexts or None,
+            repair_history=state.repair_history[-2:] or None,
+            tool_executor=tool_executor,
         )
         token_used = state.token_used + proposal.tokens_used
+        observations = list(state.tool_observations) + list(getattr(proposal, "tool_observations", ()))
 
         patch_diff = proposal.patch_diff
         patch_validation_error: str | None = None
         summary = proposal.summary
         node_status = "completed"
+        next_history = list(state.repair_history)
 
-        try:
-            validate_unified_patch(
-                patch_diff,
-                forbid_test_modification=deps.forbid_test_modification,
+        proposal_edits = list(getattr(proposal, "edits", ()))
+        if proposal_edits and target_repo is not None:
+            try:
+                patch_diff = build_unified_diff_from_edits(
+                    target_repo,
+                    proposal_edits,
+                    forbid_test_modification=deps.forbid_test_modification,
+                )
+            except (PatchValidationError, PatchApplyError) as exc:
+                if proposal.patch_diff.strip():
+                    patch_diff = proposal.patch_diff
+                else:
+                    patch_validation_error = str(exc)
+                    patch_diff = ""
+                    node_status = "failed"
+                    summary = f"结构化补丁编译失败：{exc}"
+
+        if patch_validation_error is None:
+            try:
+                validate_unified_patch(
+                    patch_diff,
+                    forbid_test_modification=deps.forbid_test_modification,
+                )
+            except PatchValidationError as exc:
+                patch_validation_error = str(exc)
+                patch_diff = ""
+                node_status = "failed"
+                summary = f"安全校验拦截非法补丁：{exc}"
+
+        if patch_validation_error is not None:
+            next_history.append(
+                {
+                    "attempt": next_retry,
+                    "summary": proposal.summary,
+                    "patch": (proposal.patch_diff or json.dumps(proposal.edits, ensure_ascii=False))[:1600],
+                    "error": patch_validation_error,
+                }
             )
-        except PatchValidationError as exc:
-            patch_validation_error = str(exc)
-            patch_diff = ""
-            node_status = "failed"
-            summary = f"安全校验拦截非法补丁：{exc}"
 
         await deps.event_bus.publish(
             state.thread_id,
@@ -435,12 +608,13 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             "patch_summary": summary,
             "patch_validation_error": patch_validation_error,
             "instruction_override": "",
+            "repair_history": next_history[-4:],
+            "tool_observations": observations[-20:],
             "retry_count": next_retry,
             "token_used": token_used,
         }
 
     async def hitl_gate(state: PRGraphState) -> dict[str, Any]:
-        # Deterministic approval_id keeps pre-interrupt side effects idempotent across resume & revise rounds.
         approval_id = state.approval_id or f"apr_{state.thread_id[-6:]}_{state.retry_count}_{state.revise_count}"
         summary = state.patch_summary or (
             f"熔断人工接管：{state.circuit_breaker_reason}"
@@ -494,6 +668,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         decision = str(human_response.get("decision", "reject"))
         feedback = str(human_response.get("feedback", ""))
         apply_override = human_response.get("apply_patch")
+        post_github_review = bool(human_response.get("post_github_review", False))
         should_apply = (
             bool(apply_override)
             if apply_override is not None
@@ -505,7 +680,6 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             feedback=feedback,
         )
 
-        # Revise decision injects human feedback and loops back into self_healing_fixer.
         if decision == "revise":
             next_revise = state.revise_count + 1
             next_max_retries = max(state.max_retries, state.retry_count + 1)
@@ -539,6 +713,9 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         patch_applied = False
         applied_files: list[str] = []
         apply_error: str | None = None
+        github_review_posted = False
+        github_review_url: str | None = None
+        github_error: str | None = None
 
         if state.circuit_breaker_reason and decision != "approve":
             final_status = "circuit_broken"
@@ -556,37 +733,51 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
                 except (PathTraversalError, PatchValidationError, PatchApplyError) as exc:
                     apply_error = str(exc)
 
+            if post_github_review and state.github_pr_url and apply_error is None:
+                try:
+                    body = _format_github_review_body(state, feedback)
+                    github_review_url = await post_github_pr_review(
+                        state.github_pr_url,
+                        token=_github_token(),
+                        body=body,
+                    )
+                    github_review_posted = True
+                except Exception as exc:
+                    github_error = str(exc)
+
             if apply_error is not None:
                 final_status = "failed"
                 final_report = f"审批已通过（{approval_id}），但补丁落盘失败：{apply_error}"
+            elif github_error is not None:
+                final_status = "failed"
+                final_report = f"审批已通过（{approval_id}），但回写 GitHub PR 评论失败：{github_error}"
             else:
                 final_status = "completed"
-                apply_note = (
-                    f" 已落盘修改文件：{', '.join(applied_files)}。"
-                    if patch_applied
-                    else ""
-                )
+                apply_note = f" 已落盘修改文件：{', '.join(applied_files)}。" if patch_applied else ""
+                gh_note = f" 已回写 GitHub PR 审查评论（{github_review_url}）。" if github_review_posted else ""
                 final_report = (
                     f"补丁已获人工批准（{approval_id}），重试 {state.retry_count} 轮，Token 消耗 {state.token_used}。"
-                    f"{apply_note}"
+                    f"{apply_note}{gh_note}"
                     + (f" 备注：{feedback}" if feedback else "")
                 )
         else:
             final_status = "rejected"
             final_report = f"补丁已被人工驳回（{approval_id}）。" + (f" 意见：{feedback}" if feedback else "")
 
+        failure_err = apply_error or github_error
         await deps.event_bus.publish(
             state.thread_id,
             "node_state",
             {
                 "node": "hitl_gate",
-                "status": "failed" if apply_error else "completed",
+                "status": "failed" if failure_err else "completed",
                 "retry": state.retry_count,
                 "patch_applied": patch_applied,
                 "applied_files": applied_files,
+                "github_review_posted": github_review_posted,
                 "summary": (
-                    f"审批通过但补丁落盘失败：{apply_error}"
-                    if apply_error
+                    f"审批通过但后置操作失败：{failure_err}"
+                    if failure_err
                     else (
                         f"人工审批已完成：{decision}（已落盘 {len(applied_files)} 个文件）"
                         if patch_applied
@@ -601,6 +792,8 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             "approval_feedback": feedback,
             "patch_applied": patch_applied,
             "applied_files": applied_files,
+            "github_review_posted": github_review_posted,
+            "github_review_url": github_review_url,
             "final_status": final_status,
             "final_report": final_report,
         }
