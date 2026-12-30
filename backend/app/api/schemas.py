@@ -11,6 +11,7 @@ RunStatus = Literal[
     "completed",
     "rejected",
     "circuit_broken",
+    "cancelled",
     "failed",
 ]
 
@@ -38,6 +39,9 @@ class ReviewIssue(BaseModel):
 class CreateRunRequest(BaseModel):
     repo_path: str = Field(default="evals/demo_repo", min_length=1)
     pr_id: str = Field(default="PR-42", min_length=1)
+    diff_spec: str = Field(default="", max_length=200)
+    github_pr_url: str = Field(default="", max_length=400)
+    test_command: str = Field(default="", max_length=300)
     token_budget: int = Field(default=12000, ge=500, le=500000)
     max_retries: int = Field(default=3, ge=0, le=10)
 
@@ -79,6 +83,9 @@ class SandboxExecutionRecord(BaseModel):
 
 
 class RunDetail(RunSummary):
+    diff_spec: str = ""
+    github_pr_url: str = ""
+    test_command: str = ""
     diff_hash: str = ""
     cache_hit: bool = False
     ast_contexts: list[str] = Field(default_factory=list)
@@ -89,6 +96,8 @@ class RunDetail(RunSummary):
     patch_validation_error: str | None = None
     patch_applied: bool = False
     applied_files: list[str] = Field(default_factory=list)
+    github_review_posted: bool = False
+    github_review_url: str | None = None
     final_report: str = ""
     circuit_breaker_reason: str | None = None
     pending_approval: PendingApproval | None = None
@@ -100,6 +109,42 @@ class ApprovalRequest(BaseModel):
     decision: ApprovalDecision
     feedback: str = ""
     apply_patch: bool | None = None
+    post_github_review: bool = False
+
+
+class CancelRunResponse(BaseModel):
+    thread_id: str
+    status: RunStatus
+    message: str
+
+
+class DeleteRunResponse(BaseModel):
+    thread_id: str
+    deleted: bool
+    removed_logs: int = 0
+
+
+class WorkspaceEntry(BaseModel):
+    path: str
+    label: str
+    is_default: bool = False
+    is_git: bool = False
+    exists: bool = True
+
+
+class WorkspaceListResponse(BaseModel):
+    default_root: str
+    workspaces: list[WorkspaceEntry] = Field(default_factory=list)
+
+
+class WorkspacePathRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=500)
+
+
+class DemoResetResponse(BaseModel):
+    repo_path: str
+    restored_files: list[str] = Field(default_factory=list)
+    message: str
 
 
 class ApprovalResponse(BaseModel):
@@ -178,6 +223,9 @@ class LLMSettingsResponse(BaseModel):
     model: str
     has_api_key: bool
     api_key_masked: str = ""
+    has_github_token: bool = False
+    github_token_masked: str = ""
+    secrets_encrypted: bool = False
     source: Literal["env", "saved"] = "env"
 
 
@@ -187,6 +235,8 @@ class LLMSettingsUpdateRequest(BaseModel):
     model: str = Field(default="deepseek-chat", min_length=1, max_length=120)
     api_key: str | None = Field(default=None, max_length=400)
     clear_api_key: bool = False
+    github_token: str | None = Field(default=None, max_length=400)
+    clear_github_token: bool = False
 
 
 class LLMTestRequest(BaseModel):
@@ -222,6 +272,7 @@ class SandboxSettingsResponse(BaseModel):
     preset: SandboxPresetId
     image: str
     custom_image: str = ""
+    auto_build_deps_image: bool = False
     docker_available: bool = False
     docker_version: str | None = None
     docker_error: str | None = None
@@ -233,3 +284,4 @@ class SandboxSettingsUpdateRequest(BaseModel):
     mode: SandboxModeType
     preset: SandboxPresetId = "debian"
     custom_image: str = Field(default="", max_length=200)
+    auto_build_deps_image: bool = False

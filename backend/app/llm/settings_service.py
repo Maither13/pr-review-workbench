@@ -20,6 +20,7 @@ from app.api.schemas import (
     LLMTestResponse,
 )
 from app.config import Settings
+from app.llm.dpapi import is_dpapi_supported, protect_secret, unprotect_secret
 from app.llm.client import (
     CodeReviewResult,
     DiffPlanResult,
@@ -88,7 +89,8 @@ class LLMRuntimeConfig:
     base_url: str
     model: str
     api_key: str
-    source: Literal["env", "saved"]
+    github_token: str = ""
+    source: Literal["env", "saved"] = "env"
 
 
 class DynamicLLMClient:
@@ -162,6 +164,7 @@ class LLMSettingsService:
             base_url=self._settings.llm_base_url.rstrip("/"),
             model=self._settings.llm_model,
             api_key=self._settings.llm_api_key.strip(),
+            github_token=self._settings.github_token.strip(),
             source="env",
         )
         if not self._file_path.exists():
@@ -173,12 +176,20 @@ class LLMSettingsService:
                 return base
             base_url = validate_base_url(str(raw.get("base_url") or base.base_url))
             model = str(raw.get("model") or base.model).strip() or base.model
-            api_key = str(raw.get("api_key", base.api_key)).strip()
+            if "api_key_dpapi" in raw:
+                api_key = unprotect_secret(str(raw.get("api_key_dpapi") or "")).strip()
+            else:
+                api_key = unprotect_secret(str(raw.get("api_key", base.api_key) or "")).strip()
+            if "github_token_dpapi" in raw:
+                github_token = unprotect_secret(str(raw.get("github_token_dpapi") or "")).strip()
+            else:
+                github_token = unprotect_secret(str(raw.get("github_token", base.github_token) or "")).strip()
             return LLMRuntimeConfig(
                 provider=provider,
                 base_url=base_url,
                 model=model,
                 api_key=api_key,
+                github_token=github_token,
                 source="saved",
             )
         except Exception:
@@ -186,16 +197,19 @@ class LLMSettingsService:
 
     def _persist(self, cfg: LLMRuntimeConfig) -> None:
         self._file_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(
-            {
-                "provider": cfg.provider,
-                "base_url": cfg.base_url,
-                "model": cfg.model,
-                "api_key": cfg.api_key,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+        record: dict[str, str] = {
+            "provider": cfg.provider,
+            "base_url": cfg.base_url,
+            "model": cfg.model,
+        }
+        if is_dpapi_supported():
+            record["api_key_dpapi"] = protect_secret(cfg.api_key) if cfg.api_key else ""
+            record["github_token_dpapi"] = protect_secret(cfg.github_token) if cfg.github_token else ""
+        else:
+            record["api_key"] = cfg.api_key
+            record["github_token"] = cfg.github_token
+
+        payload = json.dumps(record, ensure_ascii=False, indent=2)
         fd, tmp_name = tempfile.mkstemp(prefix=".llm_settings_", suffix=".tmp", dir=str(self._file_path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -230,6 +244,9 @@ class LLMSettingsService:
             model=self.config.model,
             has_api_key=bool(self.config.api_key),
             api_key_masked=mask_api_key(self.config.api_key),
+            has_github_token=bool(self.config.github_token),
+            github_token_masked=mask_api_key(self.config.github_token),
+            secrets_encrypted=is_dpapi_supported(),
             source=self.config.source,
         )
 
@@ -246,6 +263,13 @@ class LLMSettingsService:
         else:
             api_key = self.config.api_key
 
+        if payload.clear_github_token:
+            github_token = ""
+        elif payload.github_token is not None and payload.github_token.strip():
+            github_token = payload.github_token.strip()
+        else:
+            github_token = self.config.github_token
+
         if payload.provider == "openai_compatible" and not api_key and not _is_loopback_host(base_url):
             raise ValueError("使用真实模型时请填写 API Key（本地 Ollama/vLLM 等回环地址可留空）")
 
@@ -254,6 +278,7 @@ class LLMSettingsService:
             base_url=base_url,
             model=model,
             api_key=api_key,
+            github_token=github_token,
             source="saved",
         )
         self._persist(new_cfg)

@@ -8,7 +8,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.config import Settings
 from app.db.database import SQLiteDatabase
-from app.db.repository import WorkbenchRepository
+from app.db.repository import WorkbenchRepository, prune_log_archive_dir
 from app.graph.nodes import GraphNodeDeps
 from app.graph.workflow import build_pr_workflow
 from app.llm.client import LLMClient
@@ -19,6 +19,7 @@ from app.sandbox.settings_service import DynamicSandboxRunner, SandboxSettingsSe
 from app.services.cache import CacheBackend, InMemoryTTLCache, RedisCache
 from app.services.event_bus import EventBus
 from app.services.run_manager import RunManager
+from app.services.workspace_service import WorkspaceSettingsService
 
 
 class AppContainer:
@@ -40,8 +41,11 @@ class AppContainer:
 
         self.db = SQLiteDatabase(self.settings.database_path)
         self.repo = repo or WorkbenchRepository(self.db)
-        self.event_bus = event_bus or EventBus()
+        self.event_bus = event_bus or EventBus(repo=self.repo)
+        if event_bus is not None:
+            self.event_bus.bind_repository(self.repo)
         self.toolbox = toolbox or SafeRepoToolBox(self.settings.workspace_root)
+        self.workspace_settings = WorkspaceSettingsService(self.settings, self.toolbox)
         self.cache = cache or self._create_cache()
         self.llm_settings = LLMSettingsService(self.settings)
         if llm is not None:
@@ -59,6 +63,7 @@ class AppContainer:
             self.sandbox = self.dynamic_sandbox
 
         self._exit_stack = AsyncExitStack()
+        self._checkpoint_conn: aiosqlite.Connection | None = None
         self.checkpointer = None
         self.graph = None
         self.run_manager: RunManager | None = None
@@ -69,9 +74,12 @@ class AppContainer:
         return InMemoryTTLCache()
 
     async def startup(self) -> None:
+        await self.db.startup()
+        prune_log_archive_dir(self.settings.log_archive_dir)
         conn = await self._exit_stack.enter_async_context(
             aiosqlite.connect(str(self.settings.checkpoint_db_path))
         )
+        self._checkpoint_conn = conn
         serde = JsonPlusSerializer(
             allowed_msgpack_modules=[
                 ("app.graph.state", "PRGraphState"),
@@ -100,6 +108,7 @@ class AppContainer:
             event_bus=self.event_bus,
             toolbox=self.toolbox,
             log_archive_dir=self.settings.log_archive_dir,
+            checkpoint_conn=self._checkpoint_conn,
             max_concurrent_runs=self.settings.max_concurrent_runs,
         )
 
@@ -108,3 +117,5 @@ class AppContainer:
             await self.run_manager.shutdown()
         await self.cache.close()
         await self._exit_stack.aclose()
+        self._checkpoint_conn = None
+        await self.db.close()

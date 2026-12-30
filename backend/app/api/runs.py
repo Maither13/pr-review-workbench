@@ -6,8 +6,10 @@ from fastapi.responses import StreamingResponse
 from app.api.schemas import (
     ApprovalRequest,
     ApprovalResponse,
+    CancelRunResponse,
     CheckpointListResponse,
     CreateRunRequest,
+    DeleteRunResponse,
     ExecutionLogResponse,
     ReplayRunRequest,
     ReplayRunResponse,
@@ -38,7 +40,7 @@ def _get_bus(request: Request) -> EventBus:
 async def create_run(payload: CreateRunRequest, request: Request) -> RunSummary:
     manager = _get_manager(request)
     try:
-        return manager.create_and_start_run(payload)
+        return await manager.create_and_start_run(payload)
     except PathTraversalError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -46,29 +48,62 @@ async def create_run(payload: CreateRunRequest, request: Request) -> RunSummary:
 
 
 @router.get("", response_model=list[RunSummary])
-async def list_runs(request: Request) -> list[RunSummary]:
+async def list_runs(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    run_status: str | None = Query(default=None, alias="status"),
+    q: str | None = Query(default=None, max_length=200),
+) -> list[RunSummary]:
     manager = _get_manager(request)
-    return manager.list_runs()
+    return await manager.list_runs(limit=limit, offset=offset, status=run_status, q=q)
 
 
 @router.get("/{thread_id}", response_model=RunDetail)
 async def get_run_detail(thread_id: str, request: Request) -> RunDetail:
     manager = _get_manager(request)
-    detail = manager.get_run_detail(thread_id)
+    detail = await manager.get_run_detail(thread_id)
     if detail is None:
         raise HTTPException(status_code=404, detail=f"Run not found: {thread_id}")
     return detail
 
 
-@router.get("/{thread_id}/stream")
-async def stream_run_events(thread_id: str, request: Request) -> StreamingResponse:
+@router.post("/{thread_id}/cancel", response_model=CancelRunResponse)
+async def cancel_run(thread_id: str, request: Request) -> CancelRunResponse:
     manager = _get_manager(request)
-    if manager.get_run_detail(thread_id) is None:
+    try:
+        return await manager.cancel_run(thread_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/{thread_id}", response_model=DeleteRunResponse)
+async def delete_run(thread_id: str, request: Request) -> DeleteRunResponse:
+    manager = _get_manager(request)
+    result = await manager.delete_run(thread_id)
+    if result is None:
         raise HTTPException(status_code=404, detail=f"Run not found: {thread_id}")
+    return result
+
+
+@router.get("/{thread_id}/stream")
+async def stream_run_events(
+    thread_id: str,
+    request: Request,
+    after_seq: int = Query(default=0, ge=0),
+) -> StreamingResponse:
+    manager = _get_manager(request)
+    if await manager.get_run_detail(thread_id) is None:
+        raise HTTPException(status_code=404, detail=f"Run not found: {thread_id}")
+
+    last_event_id = after_seq
+    header_val = request.headers.get("last-event-id", "").strip()
+    if header_val.isdigit():
+        last_event_id = max(last_event_id, int(header_val))
 
     bus = _get_bus(request)
     return StreamingResponse(
-        bus.subscribe(thread_id),
+        bus.subscribe(thread_id, last_event_id=last_event_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -82,7 +117,7 @@ async def stream_run_events(thread_id: str, request: Request) -> StreamingRespon
 async def approve_run(thread_id: str, payload: ApprovalRequest, request: Request) -> ApprovalResponse:
     manager = _get_manager(request)
     try:
-        return manager.resume_approval(thread_id, payload)
+        return await manager.resume_approval(thread_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except LookupError as exc:
@@ -94,7 +129,7 @@ async def approve_run(thread_id: str, payload: ApprovalRequest, request: Request
 @router.get("/{thread_id}/checkpoints", response_model=CheckpointListResponse)
 async def list_checkpoints(thread_id: str, request: Request) -> CheckpointListResponse:
     manager = _get_manager(request)
-    result = manager.get_checkpoints(thread_id)
+    result = await manager.get_checkpoints(thread_id)
     if result is None:
         raise HTTPException(status_code=404, detail=f"Run not found: {thread_id}")
     return result
@@ -104,7 +139,7 @@ async def list_checkpoints(thread_id: str, request: Request) -> CheckpointListRe
 async def replay_run(thread_id: str, payload: ReplayRunRequest, request: Request) -> ReplayRunResponse:
     manager = _get_manager(request)
     try:
-        return manager.replay_from_checkpoint(thread_id, payload)
+        return await manager.replay_from_checkpoint(thread_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except LookupError as exc:
@@ -114,7 +149,7 @@ async def replay_run(thread_id: str, payload: ReplayRunRequest, request: Request
 @router.get("/{thread_id}/diff", response_model=RunDiffResponse)
 async def get_run_diff(thread_id: str, request: Request) -> RunDiffResponse:
     manager = _get_manager(request)
-    diff_resp = manager.get_run_diff(thread_id)
+    diff_resp = await manager.get_run_diff(thread_id)
     if diff_resp is None:
         raise HTTPException(status_code=404, detail=f"Run not found: {thread_id}")
     return diff_resp
@@ -125,11 +160,11 @@ async def read_repo_file(
     thread_id: str,
     request: Request,
     path: str = Query(..., min_length=1, description="Relative path inside the run repository"),
-    max_lines: int = Query(default=400, ge=1, le=2000),
+    max_lines: int = Query(default=2000, ge=1, le=5000),
 ) -> RepoFileResponse:
     manager = _get_manager(request)
     try:
-        return manager.read_run_file(thread_id, rel_path=path, max_lines=max_lines)
+        return await manager.read_run_file(thread_id, rel_path=path, max_lines=max_lines)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PathTraversalError as exc:
@@ -142,7 +177,7 @@ async def read_repo_file(
 async def get_execution_log(thread_id: str, exec_id: str, request: Request) -> ExecutionLogResponse:
     manager = _get_manager(request)
     try:
-        log_resp = manager.get_execution_full_log(thread_id, exec_id)
+        log_resp = await manager.get_execution_full_log(thread_id, exec_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if log_resp is None:

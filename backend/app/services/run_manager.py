@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from pathlib import Path
 from typing import Any
 
+import aiosqlite
 from langgraph.types import Command
 
 from app.api.schemas import (
     ApprovalRequest,
     ApprovalResponse,
+    CancelRunResponse,
     CheckpointListResponse,
     CreateRunRequest,
+    DeleteRunResponse,
     ExecutionLogResponse,
     ReplayRunRequest,
     ReplayRunResponse,
@@ -27,10 +31,11 @@ from app.mcp_tools.git_server import SafeRepoToolBox
 from app.services.event_bus import EventBus
 
 _FORKABLE_NODES = frozenset({"diff_planner", "code_reviewer", "sandbox_runner", "self_healing_fixer"})
+_TERMINAL_STATUSES = frozenset({"completed", "rejected", "circuit_broken", "failed", "cancelled"})
 
 
 class RunManager:
-    """Orchestrates LangGraph lifecycle, concurrency limiting, checkpointing, HITL resumption, and read-only inspection."""
+    """Orchestrates LangGraph lifecycle, concurrency limiting, cancellation, deletion, HITL resumption, and inspection."""
 
     def __init__(
         self,
@@ -40,6 +45,7 @@ class RunManager:
         event_bus: EventBus,
         toolbox: SafeRepoToolBox | None = None,
         log_archive_dir: Path | None = None,
+        checkpoint_conn: aiosqlite.Connection | None = None,
         max_concurrent_runs: int = 4,
     ) -> None:
         self.graph = graph
@@ -47,21 +53,27 @@ class RunManager:
         self.event_bus = event_bus
         self.toolbox = toolbox
         self.log_archive_dir = log_archive_dir.resolve() if log_archive_dir is not None else None
+        self._checkpoint_conn = checkpoint_conn
         self._run_semaphore = asyncio.Semaphore(max_concurrent_runs)
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._tasks_by_thread: dict[str, asyncio.Task[Any]] = {}
+        self._cancelled_threads: set[str] = set()
+        self._deleted_threads: set[str] = set()
 
-    def create_and_start_run(self, req: CreateRunRequest) -> RunSummary:
-        if self.toolbox is not None:
-            target_repo = self.toolbox.resolve_safe_path(req.repo_path)
+    async def create_and_start_run(self, req: CreateRunRequest) -> RunSummary:
+        github_pr_url = req.github_pr_url.strip()
+        repo_path = req.repo_path.strip()
+        if self.toolbox is not None and (not github_pr_url or repo_path != "remote"):
+            target_repo = self.toolbox.resolve_safe_path(repo_path)
             if not target_repo.is_dir():
-                raise FileNotFoundError(f"Repository directory not found: {req.repo_path}")
+                raise FileNotFoundError(f"Repository directory not found: {repo_path}")
 
         run_id = f"run_{uuid.uuid4().hex[:8]}"
         thread_id = f"thr_{uuid.uuid4().hex[:8]}"
-        summary = self.repo.create_run(
+        summary = await self.repo.create_run(
             run_id=run_id,
             thread_id=thread_id,
-            repo_path=req.repo_path,
+            repo_path=repo_path,
             pr_id=req.pr_id,
             token_budget=req.token_budget,
             max_retries=req.max_retries,
@@ -70,34 +82,40 @@ class RunManager:
         initial_state = PRGraphState(
             run_id=run_id,
             thread_id=thread_id,
-            repo_path=req.repo_path,
+            repo_path=repo_path,
             pr_id=req.pr_id,
+            diff_spec=req.diff_spec.strip(),
+            github_pr_url=github_pr_url,
+            test_command=req.test_command.strip(),
             token_budget=req.token_budget,
             max_retries=req.max_retries,
         )
-        self._spawn(self._execute_graph(thread_id, initial_state))
+        self._spawn(thread_id, self._execute_graph(thread_id, initial_state))
         return summary
 
-    def resume_approval(self, thread_id: str, req: ApprovalRequest) -> ApprovalResponse:
-        detail = self.repo.get_run_detail(thread_id)
+    async def resume_approval(self, thread_id: str, req: ApprovalRequest) -> ApprovalResponse:
+        detail = await self.repo.get_run_detail(thread_id)
         if detail is None:
             raise KeyError(f"Run not found for thread_id={thread_id}")
+        if detail.status == "cancelled":
+            raise ValueError("Run was cancelled and cannot be resumed.")
 
-        approval = self.repo.get_approval(thread_id, req.approval_id)
+        approval = await self.repo.get_approval(thread_id, req.approval_id)
         if approval is None:
             raise LookupError(f"Approval not found: {req.approval_id}")
         if approval.resolved_at is not None:
             raise ValueError(f"Approval already resolved: {req.approval_id}")
 
-        self.repo.update_run_state(thread_id=thread_id, status="running")
+        await self.repo.update_run_state(thread_id=thread_id, status="running")
         command = Command(
             resume={
                 "decision": req.decision,
                 "feedback": req.feedback,
                 "apply_patch": req.apply_patch,
+                "post_github_review": req.post_github_review,
             }
         )
-        self._spawn(self._execute_graph(thread_id, command))
+        self._spawn(thread_id, self._execute_graph(thread_id, command))
 
         return ApprovalResponse(
             thread_id=thread_id,
@@ -106,13 +124,94 @@ class RunManager:
             status="resumed",
         )
 
-    def replay_from_checkpoint(self, source_thread_id: str, req: ReplayRunRequest) -> ReplayRunResponse:
+    async def cancel_run(self, thread_id: str) -> CancelRunResponse:
+        detail = await self.repo.get_run_detail(thread_id)
+        if detail is None:
+            raise KeyError(f"Run not found for thread_id={thread_id}")
+        if detail.status in _TERMINAL_STATUSES:
+            return CancelRunResponse(
+                thread_id=thread_id,
+                status=detail.status,
+                message="任务已处于终态，无需重复中止",
+            )
+
+        self._cancelled_threads.add(thread_id)
+        task = self._tasks_by_thread.get(thread_id)
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), timeout=2.5)
+
+        cancel_report = "任务已被用户手动中止"
+        await self.repo.update_run_state(
+            thread_id=thread_id,
+            status="cancelled",
+            final_report=cancel_report,
+        )
+        await self.event_bus.publish(
+            thread_id,
+            "run_finished",
+            {"status": "cancelled", "final_report": cancel_report},
+        )
+        return CancelRunResponse(
+            thread_id=thread_id,
+            status="cancelled",
+            message=cancel_report,
+        )
+
+    async def delete_run(self, thread_id: str) -> DeleteRunResponse | None:
+        self._deleted_threads.add(thread_id)
+        self._cancelled_threads.add(thread_id)
+        task = self._tasks_by_thread.get(thread_id)
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), timeout=2.5)
+
+        existed, archive_paths = await self.repo.delete_run(thread_id)
+        if not existed:
+            self._deleted_threads.discard(thread_id)
+            self._cancelled_threads.discard(thread_id)
+            return None
+
+        self.event_bus.clear_thread(thread_id)
+        removed_logs = 0
+        for raw_path in archive_paths:
+            try:
+                archive_file = Path(raw_path).resolve()
+                allowed = (
+                    self.log_archive_dir is None
+                    or archive_file.is_relative_to(self.log_archive_dir)
+                )
+                if allowed and archive_file.is_file():
+                    archive_file.unlink(missing_ok=True)
+                    removed_logs += 1
+            except OSError:
+                continue
+
+        if self._checkpoint_conn is not None:
+            for table in ("checkpoints", "writes"):
+                with contextlib.suppress(Exception):
+                    await self._checkpoint_conn.execute(
+                        f"DELETE FROM {table} WHERE thread_id = ?",
+                        (thread_id,),
+                    )
+            with contextlib.suppress(Exception):
+                await self._checkpoint_conn.commit()
+
+        return DeleteRunResponse(
+            thread_id=thread_id,
+            deleted=True,
+            removed_logs=removed_logs,
+        )
+
+    async def replay_from_checkpoint(self, source_thread_id: str, req: ReplayRunRequest) -> ReplayRunResponse:
         """Branch a new run from a historical checkpoint snapshot and resume from that point."""
-        source_detail = self.repo.get_run_detail(source_thread_id)
+        source_detail = await self.repo.get_run_detail(source_thread_id)
         if source_detail is None:
             raise KeyError(f"Source run not found for thread_id={source_thread_id}")
 
-        checkpoint = self.repo.get_checkpoint(source_thread_id, req.checkpoint_id)
+        checkpoint = await self.repo.get_checkpoint(source_thread_id, req.checkpoint_id)
         if checkpoint is None:
             raise LookupError(f"Checkpoint not found: {req.checkpoint_id}")
 
@@ -134,6 +233,8 @@ class RunManager:
                 "patch_validation_error": None,
                 "patch_applied": False,
                 "applied_files": [],
+                "github_review_posted": False,
+                "github_review_url": None,
                 "revise_count": 0,
                 "approval_id": None,
                 "approval_decision": None,
@@ -143,7 +244,7 @@ class RunManager:
             }
         )
 
-        self.repo.create_run(
+        await self.repo.create_run(
             run_id=new_run_id,
             thread_id=new_thread_id,
             repo_path=forked_state.repo_path,
@@ -153,7 +254,7 @@ class RunManager:
         )
 
         as_node = checkpoint.node if checkpoint.node in _FORKABLE_NODES else "code_reviewer"
-        self._spawn(self._fork_and_execute(new_thread_id, forked_state, as_node=as_node))
+        self._spawn(new_thread_id, self._fork_and_execute(new_thread_id, forked_state, as_node=as_node))
 
         return ReplayRunResponse(
             source_thread_id=source_thread_id,
@@ -163,17 +264,24 @@ class RunManager:
             status="queued",
         )
 
-    def list_runs(self) -> list[RunSummary]:
-        return self.repo.list_runs()
+    async def list_runs(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+        q: str | None = None,
+    ) -> list[RunSummary]:
+        return await self.repo.list_runs(limit=limit, offset=offset, status=status, q=q)
 
-    def get_run_detail(self, thread_id: str) -> RunDetail | None:
-        return self.repo.get_run_detail(thread_id)
+    async def get_run_detail(self, thread_id: str) -> RunDetail | None:
+        return await self.repo.get_run_detail(thread_id)
 
-    def get_run_diff(self, thread_id: str) -> RunDiffResponse | None:
-        detail = self.repo.get_run_detail(thread_id)
+    async def get_run_diff(self, thread_id: str) -> RunDiffResponse | None:
+        detail = await self.repo.get_run_detail(thread_id)
         if detail is None:
             return None
-        state_json = self.repo.get_run_state_json(thread_id) or {}
+        state_json = await self.repo.get_run_state_json(thread_id) or {}
         raw_diff = str(state_json.get("raw_diff", ""))
         return RunDiffResponse(
             thread_id=thread_id,
@@ -183,8 +291,8 @@ class RunManager:
             proposed_patch=detail.proposed_patch,
         )
 
-    def read_run_file(self, thread_id: str, rel_path: str, max_lines: int = 400) -> RepoFileResponse:
-        detail = self.repo.get_run_detail(thread_id)
+    async def read_run_file(self, thread_id: str, rel_path: str, max_lines: int = 2000) -> RepoFileResponse:
+        detail = await self.repo.get_run_detail(thread_id)
         if detail is None:
             raise KeyError(f"Run not found for thread_id={thread_id}")
         if self.toolbox is None:
@@ -192,7 +300,7 @@ class RunManager:
 
         repo_dir = self.toolbox.resolve_safe_path(detail.repo_path)
         scoped_toolbox = SafeRepoToolBox(repo_dir)
-        target = scoped_toolbox.resolve_safe_path(rel_path)
+        target = scoped_toolbox.resolve_safe_path(rel_path, allow_authorized_absolute=False)
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {rel_path}")
 
@@ -205,12 +313,12 @@ class RunManager:
             truncated=truncated,
         )
 
-    def get_execution_full_log(self, thread_id: str, exec_id: str) -> ExecutionLogResponse | None:
-        detail = self.repo.get_run_detail(thread_id)
+    async def get_execution_full_log(self, thread_id: str, exec_id: str) -> ExecutionLogResponse | None:
+        detail = await self.repo.get_run_detail(thread_id)
         if detail is None:
             raise KeyError(f"Run not found for thread_id={thread_id}")
 
-        record = self.repo.get_sandbox_execution(detail.run_id, exec_id)
+        record = await self.repo.get_sandbox_execution(detail.run_id, exec_id)
         if record is None:
             return None
 
@@ -236,12 +344,12 @@ class RunManager:
             from_archive=from_archive,
         )
 
-    def get_checkpoints(self, thread_id: str) -> CheckpointListResponse | None:
-        if self.repo.get_run_detail(thread_id) is None:
+    async def get_checkpoints(self, thread_id: str) -> CheckpointListResponse | None:
+        if await self.repo.get_run_detail(thread_id) is None:
             return None
         return CheckpointListResponse(
             thread_id=thread_id,
-            checkpoints=self.repo.list_checkpoints(thread_id),
+            checkpoints=await self.repo.list_checkpoints(thread_id),
         )
 
     async def shutdown(self) -> None:
@@ -251,16 +359,23 @@ class RunManager:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _spawn(self, coro: Any) -> asyncio.Task[Any]:
+    def _spawn(self, thread_id: str, coro: Any) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._tasks_by_thread[thread_id] = task
+
+        def _cleanup(done_task: asyncio.Task[Any]) -> None:
+            self._tasks.discard(done_task)
+            if self._tasks_by_thread.get(thread_id) is done_task:
+                self._tasks_by_thread.pop(thread_id, None)
+
+        task.add_done_callback(_cleanup)
         return task
 
     async def _fork_and_execute(self, thread_id: str, forked_state: PRGraphState, *, as_node: str) -> None:
         config = {"configurable": {"thread_id": thread_id}}
         await self.graph.aupdate_state(config, forked_state.model_dump(), as_node=as_node)
-        self.repo.record_checkpoint(
+        await self.repo.record_checkpoint(
             checkpoint_id=f"ckpt_fork_{uuid.uuid4().hex[:8]}",
             thread_id=thread_id,
             parent_id=None,
@@ -275,8 +390,10 @@ class RunManager:
             await self._run_graph_inner(thread_id, graph_input)
 
     async def _run_graph_inner(self, thread_id: str, graph_input: Any) -> None:
+        if thread_id in self._deleted_threads or thread_id in self._cancelled_threads:
+            return
         config = {"configurable": {"thread_id": thread_id}}
-        self.repo.update_run_state(thread_id=thread_id, status="running")
+        await self.repo.update_run_state(thread_id=thread_id, status="running")
         interrupted = False
 
         try:
@@ -288,14 +405,14 @@ class RunManager:
                 snapshot = await self.graph.aget_state(config)
                 state_dict = self._serialize_state(snapshot.values)
                 next_node = snapshot.next[0] if snapshot.next else None
-                parent_id = self.repo.get_latest_checkpoint_id(thread_id)
+                parent_id = await self.repo.get_latest_checkpoint_id(thread_id)
                 checkpoint_id = (
                     snapshot.config.get("configurable", {}).get("checkpoint_id")
                     or f"ckpt_{uuid.uuid4().hex[:8]}"
                 )
 
                 for node_name in chunk.keys():
-                    self.repo.record_checkpoint(
+                    await self.repo.record_checkpoint(
                         checkpoint_id=f"{checkpoint_id}_{node_name}",
                         thread_id=thread_id,
                         parent_id=parent_id,
@@ -305,7 +422,7 @@ class RunManager:
                     )
                     parent_id = f"{checkpoint_id}_{node_name}"
 
-                self.repo.update_run_state(
+                await self.repo.update_run_state(
                     thread_id=thread_id,
                     status="running",
                     token_used=int(state_dict.get("token_used", 0)),
@@ -319,12 +436,12 @@ class RunManager:
             final_state = self._serialize_state(final_snapshot.values)
 
             if interrupted or final_snapshot.next:
-                parent_id = self.repo.get_latest_checkpoint_id(thread_id)
+                parent_id = await self.repo.get_latest_checkpoint_id(thread_id)
                 ckpt_id = (
                     final_snapshot.config.get("configurable", {}).get("checkpoint_id")
                     or f"ckpt_{uuid.uuid4().hex[:8]}"
                 )
-                self.repo.record_checkpoint(
+                await self.repo.record_checkpoint(
                     checkpoint_id=f"{ckpt_id}_hitl_interrupt",
                     thread_id=thread_id,
                     parent_id=parent_id,
@@ -332,7 +449,7 @@ class RunManager:
                     next_node="hitl_gate",
                     state_payload=final_state,
                 )
-                self.repo.update_run_state(
+                await self.repo.update_run_state(
                     thread_id=thread_id,
                     status="awaiting_approval",
                     token_used=int(final_state.get("token_used", 0)),
@@ -345,7 +462,7 @@ class RunManager:
 
             final_status: RunStatus = final_state.get("final_status") or "completed"
             final_report = str(final_state.get("final_report", "执行完成"))
-            self.repo.update_run_state(
+            await self.repo.update_run_state(
                 thread_id=thread_id,
                 status=final_status,
                 token_used=int(final_state.get("token_used", 0)),
@@ -368,8 +485,10 @@ class RunManager:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if thread_id in self._deleted_threads or thread_id in self._cancelled_threads:
+                return
             error_report = f"状态机执行异常：{exc}"
-            self.repo.update_run_state(
+            await self.repo.update_run_state(
                 thread_id=thread_id,
                 status="failed",
                 final_report=error_report,

@@ -38,17 +38,36 @@ class CommandWhitelistError(ValueError):
 
 
 class SafeRepoToolBox:
-    """Zero-trust read-only repository toolkit enforcing path and Git command whitelists."""
+    """Zero-trust read-only repository toolkit enforcing multi-root path and Git command whitelists."""
 
-    def __init__(self, base_dir: Path) -> None:
+    def __init__(self, base_dir: Path, extra_allowed_roots: list[Path] | None = None) -> None:
         self.base_dir = base_dir.resolve()
+        self._extra_roots: list[Path] = []
+        if extra_allowed_roots:
+            self.set_extra_allowed_roots(extra_allowed_roots)
 
-    def resolve_safe_path(self, rel_path: str) -> Path:
+    @property
+    def allowed_roots(self) -> list[Path]:
+        return [self.base_dir, *self._extra_roots]
+
+    def set_extra_allowed_roots(self, roots: list[Path]) -> None:
+        normalized: list[Path] = []
+        for root in roots:
+            resolved = root.resolve()
+            if resolved != self.base_dir and resolved not in normalized:
+                normalized.append(resolved)
+        self._extra_roots = normalized
+
+    def resolve_safe_path(self, rel_path: str, *, allow_authorized_absolute: bool = True) -> Path:
         if not rel_path or not rel_path.strip():
             raise PathTraversalError("Empty path is not allowed.")
 
         raw = Path(rel_path)
         if raw.is_absolute():
+            if allow_authorized_absolute:
+                candidate = raw.resolve()
+                if any(candidate.is_relative_to(root) for root in self.allowed_roots):
+                    return candidate
             raise PathTraversalError(f"Absolute path rejected: {rel_path}")
 
         candidate = (self.base_dir / raw).resolve()
@@ -117,11 +136,12 @@ class SafeRepoToolBox:
         if not search_root.exists():
             return []
 
+        display_root = self.base_dir if search_root.is_relative_to(self.base_dir) else search_root
         hits: list[dict[str, Any]] = []
         files = [search_root] if search_root.is_file() else search_root.rglob("*.py")
         for file_path in files:
             resolved_file = file_path.resolve()
-            if not resolved_file.is_relative_to(self.base_dir) or not resolved_file.is_file():
+            if not any(resolved_file.is_relative_to(r) for r in self.allowed_roots) or not resolved_file.is_file():
                 continue
             try:
                 content = resolved_file.read_text(encoding="utf-8", errors="replace")
@@ -129,9 +149,13 @@ class SafeRepoToolBox:
                 continue
             for line_no, line in enumerate(content.splitlines(), start=1):
                 if symbol in line:
+                    try:
+                        rel_display = resolved_file.relative_to(display_root).as_posix()
+                    except ValueError:
+                        rel_display = resolved_file.name
                     hits.append(
                         {
-                            "file": resolved_file.relative_to(self.base_dir).as_posix(),
+                            "file": rel_display,
                             "line": line_no,
                             "text": line.strip(),
                         }
@@ -146,18 +170,33 @@ class SafeRepoToolBox:
             return "non-git snapshot directory"
         return self.run_readonly_git(repo_rel_path, ["status", "--short"])
 
-    def get_pr_diff(self, repo_rel_path: str = ".", pr_id: str = "HEAD") -> str:
+    def get_pr_diff(self, repo_rel_path: str = ".", pr_id: str = "HEAD", diff_spec: str = "") -> str:
         repo_dir = self.resolve_safe_path(repo_rel_path)
         if not repo_dir.exists():
             raise FileNotFoundError(f"Repository path not found: {repo_rel_path}")
 
+        spec = diff_spec.strip()
         if (repo_dir / ".git").exists():
-            for args in (["diff", "HEAD~1..HEAD"], ["diff"]):
+            candidates: list[list[str]] = []
+            if spec == "working_tree":
+                candidates = [["diff", "HEAD"], ["diff"]]
+            elif spec == "staged":
+                candidates = [["diff", "--cached"]]
+            elif spec:
+                if spec.startswith("-") or any(ch.isspace() for ch in spec):
+                    raise CommandWhitelistError(f"Unsafe diff_spec rejected: {spec}")
+                candidates = [["diff", spec]]
+            else:
+                candidates = [["diff", "HEAD~1..HEAD"], ["diff"]]
+
+            for args in candidates:
                 try:
                     output = self.run_readonly_git(repo_rel_path, args)
-                    if output.strip():
+                    if output.strip() or spec:
                         return output
                 except RuntimeError:
+                    if spec and spec not in {"working_tree", "staged"}:
+                        raise
                     continue
 
         # Fallback for non-git demo snapshots: format files as synthetic unified diff for AST & diff parser.

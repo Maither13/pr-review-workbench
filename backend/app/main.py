@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.runs import router as runs_router
-from app.api.settings import router as settings_router
+from app.api.settings import demo_router, router as settings_router
 from app.config import Settings
 from app.deps import AppContainer
 
@@ -46,6 +46,7 @@ def create_app(
         sb = resolved_container.sandbox_settings.config
         return {
             "status": "ok",
+            "version": resolved_settings.app_version,
             "llm_provider": cfg.provider,
             "llm_model": cfg.model,
             "sandbox_mode": sb.mode,
@@ -54,6 +55,7 @@ def create_app(
 
     app.include_router(runs_router)
     app.include_router(settings_router)
+    app.include_router(demo_router)
     return app
 
 

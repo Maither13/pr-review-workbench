@@ -18,19 +18,21 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "PR Review Workbench API"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
 
-    # LLM configuration
+    # LLM & GitHub configuration
     llm_provider: Literal["mock", "openai_compatible"] = "mock"
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
     llm_timeout_seconds: float = 60.0
     llm_max_parse_retries: int = Field(default=2, ge=0, le=5)
+    github_token: str = ""
 
     # Sandbox configuration: mock | local (temp copy + real pytest) | docker (isolated container)
     sandbox_mode: Literal["mock", "local", "docker"] = "mock"
     sandbox_image: str = "pr-workbench-sandbox:latest"
+    sandbox_auto_build_deps_image: bool = False
     sandbox_max_concurrency: int = Field(default=3, ge=1, le=16)
     sandbox_timeout_seconds: int = Field(default=30, ge=5, le=300)
     sandbox_mem_limit: str = "512m"

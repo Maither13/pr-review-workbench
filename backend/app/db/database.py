@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import sqlite3
-from contextlib import contextmanager
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import AsyncIterator
+
+import aiosqlite
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -66,32 +68,68 @@ CREATE TABLE IF NOT EXISTS hitl_approvals (
 
 CREATE INDEX IF NOT EXISTS idx_hitl_thread_time
     ON hitl_approvals (thread_id, created_at);
+
+CREATE TABLE IF NOT EXISTS run_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_events_thread_seq
+    ON run_events (thread_id, seq);
 """
 
 
 class SQLiteDatabase:
-    """SQLite connection manager with WAL mode enabled (PostgreSQL swap-ready)."""
+    """Persistent async SQLite connection manager (WAL mode + write serialization)."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self._conn: aiosqlite.Connection | None = None
+        self._lock = asyncio.Lock()
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    async def startup(self) -> None:
+        async with self._lock:
+            if self._conn is not None:
+                return
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = await aiosqlite.connect(str(self.db_path), timeout=30.0)
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA journal_mode=WAL;")
+            await conn.execute("PRAGMA foreign_keys=ON;")
+            await conn.execute("PRAGMA busy_timeout=30000;")
+            await conn.executescript(SCHEMA_SQL)
+            await conn.commit()
+            self._conn = conn
 
-    def _init_schema(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(SCHEMA_SQL)
+    async def close(self) -> None:
+        async with self._lock:
+            if self._conn is not None:
+                await self._conn.close()
+                self._conn = None
+
+    async def _ensure_conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            await self.startup()
+        assert self._conn is not None
+        return self._conn
+
+    @asynccontextmanager
+    async def read(self) -> AsyncIterator[aiosqlite.Connection]:
+        conn = await self._ensure_conn()
+        yield conn
+
+    @asynccontextmanager
+    async def write(self) -> AsyncIterator[aiosqlite.Connection]:
+        await self._ensure_conn()
+        async with self._lock:
+            assert self._conn is not None
+            try:
+                yield self._conn
+                await self._conn.commit()
+            except Exception:
+                await self._conn.rollback()
+                raise

@@ -6,30 +6,52 @@ from collections import defaultdict
 from typing import Any, AsyncIterator
 
 from app.api.schemas import SSEEventEnvelope, SSEEventType
-from app.db.repository import utc_now_iso
+from app.db.repository import WorkbenchRepository, utc_now_iso
 
 
 class EventBus:
-    """In-memory per-thread async pub/sub with bounded history replay for SSE clients."""
+    """Per-thread async pub/sub with SQLite event persistence and Last-Event-ID replay."""
 
-    def __init__(self, *, max_threads: int = 128, max_events_per_thread: int = 2000) -> None:
+    def __init__(
+        self,
+        *,
+        repo: WorkbenchRepository | None = None,
+        max_threads: int = 128,
+        max_events_per_thread: int = 2000,
+    ) -> None:
+        self._repo = repo
         self._max_threads = max_threads
         self._max_events_per_thread = max_events_per_thread
-        self._history: dict[str, list[SSEEventEnvelope]] = defaultdict(list)
-        self._subscribers: dict[str, set[asyncio.Queue[SSEEventEnvelope]]] = defaultdict(set)
+        self._seq_counter = 0
+        self._history: dict[str, list[tuple[int, SSEEventEnvelope]]] = defaultdict(list)
+        self._subscribers: dict[str, set[asyncio.Queue[tuple[int, SSEEventEnvelope]]]] = defaultdict(set)
+
+    def bind_repository(self, repo: WorkbenchRepository) -> None:
+        self._repo = repo
 
     async def publish(self, thread_id: str, event: SSEEventType, data: dict[str, Any]) -> SSEEventEnvelope:
-        envelope = SSEEventEnvelope(event=event, data=data, timestamp=utc_now_iso())
+        now = utc_now_iso()
+        if self._repo is not None:
+            seq, now = await self._repo.append_event(
+                thread_id=thread_id,
+                event=event,
+                data=data,
+                created_at=now,
+            )
+        else:
+            self._seq_counter += 1
+            seq = self._seq_counter
+
+        envelope = SSEEventEnvelope(event=event, data=data, timestamp=now)
         if thread_id not in self._history and len(self._history) >= self._max_threads:
             self._evict_oldest_thread()
         events = self._history[thread_id]
         if len(events) >= self._max_events_per_thread:
-            # Drop the oldest sandbox_log entry first so node_state/hitl events stay intact.
-            drop_idx = next((idx for idx, item in enumerate(events) if item.event == "sandbox_log"), 0)
+            drop_idx = next((idx for idx, (_, item) in enumerate(events) if item.event == "sandbox_log"), 0)
             events.pop(drop_idx)
-        events.append(envelope)
+        events.append((seq, envelope))
         for queue in list(self._subscribers.get(thread_id, ())):
-            await queue.put(envelope)
+            await queue.put((seq, envelope))
         return envelope
 
     def _evict_oldest_thread(self) -> None:
@@ -41,18 +63,39 @@ class EventBus:
         if oldest is not None:
             self._history.pop(oldest, None)
 
-    def get_history(self, thread_id: str) -> list[SSEEventEnvelope]:
-        return list(self._history.get(thread_id, ()))
+    def clear_thread(self, thread_id: str) -> None:
+        self._history.pop(thread_id, None)
 
-    async def subscribe(self, thread_id: str, heartbeat_seconds: float = 15.0) -> AsyncIterator[str]:
-        queue: asyncio.Queue[SSEEventEnvelope] = asyncio.Queue()
+    def get_history(self, thread_id: str) -> list[SSEEventEnvelope]:
+        return [item for _, item in self._history.get(thread_id, ())]
+
+    async def subscribe(
+        self,
+        thread_id: str,
+        *,
+        heartbeat_seconds: float = 15.0,
+        last_event_id: int = 0,
+    ) -> AsyncIterator[str]:
+        queue: asyncio.Queue[tuple[int, SSEEventEnvelope]] = asyncio.Queue()
         self._subscribers[thread_id].add(queue)
         try:
-            # Replay history first so newly connected clients reconstruct full UI state.
-            history = list(self._history.get(thread_id, ()))
+            # Prefer persisted SQLite events so restarting the backend/desktop app preserves timelines & logs.
+            if self._repo is not None:
+                history = await self._repo.list_events(
+                    thread_id,
+                    after_seq=last_event_id,
+                    limit=self._max_events_per_thread,
+                )
+            else:
+                history = [
+                    pair for pair in self._history.get(thread_id, ()) if pair[0] > last_event_id
+                ]
+
+            last_sent_seq = last_event_id
             already_finished = False
-            for item in history:
-                yield self._format_sse(item)
+            for seq, item in history:
+                yield self._format_sse(seq, item)
+                last_sent_seq = max(last_sent_seq, seq)
                 if item.event == "run_finished":
                     already_finished = True
 
@@ -61,17 +104,20 @@ class EventBus:
 
             while True:
                 try:
-                    item = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
+                    seq, item = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
                 except asyncio.TimeoutError:
                     yield ": keep-alive\n\n"
                     continue
-                yield self._format_sse(item)
+                if seq <= last_sent_seq:
+                    continue
+                last_sent_seq = seq
+                yield self._format_sse(seq, item)
                 if item.event == "run_finished":
                     return
         finally:
             self._subscribers[thread_id].discard(queue)
 
     @staticmethod
-    def _format_sse(envelope: SSEEventEnvelope) -> str:
+    def _format_sse(seq: int, envelope: SSEEventEnvelope) -> str:
         payload = json.dumps(envelope.data, ensure_ascii=False)
-        return f"event: {envelope.event}\ndata: {payload}\n\n"
+        return f"id: {seq}\nevent: {envelope.event}\ndata: {payload}\n\n"

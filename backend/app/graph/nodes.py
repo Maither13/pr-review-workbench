@@ -84,12 +84,20 @@ def _collect_target_sources(
             candidates.append(norm)
 
     sources: dict[str, str] = {}
+    try:
+        repo_dir = toolbox.resolve_safe_path(repo_rel_path)
+    except PathTraversalError:
+        return sources
+    scoped = SafeRepoToolBox(repo_dir)
     for rel in candidates[:max_files]:
         try:
-            content = toolbox.read_repo_file(f"{repo_rel_path}/{rel}", max_lines=max_lines)
+            target = scoped.resolve_safe_path(rel, allow_authorized_absolute=False)
+            if not target.is_file():
+                continue
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()[:max_lines]
         except (PathTraversalError, FileNotFoundError, OSError):
             continue
-        numbered = "\n".join(f"{idx:>4}| {line}" for idx, line in enumerate(content.splitlines(), start=1))
+        numbered = "\n".join(f"{idx:>4}| {line}" for idx, line in enumerate(lines, start=1))
         sources[rel] = numbered
     return sources
 
@@ -308,7 +316,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             on_log=_emit_log,
         )
 
-        deps.repo.record_sandbox_execution(
+        await deps.repo.record_sandbox_execution(
             exec_id=result.exec_id,
             run_id=state.run_id,
             container_id=result.container_id,
@@ -441,9 +449,9 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
         )
         patch_diff = state.proposed_patch or "# No code patch generated."
 
-        existing = deps.repo.get_approval(state.thread_id, approval_id)
+        existing = await deps.repo.get_approval(state.thread_id, approval_id)
         if existing is None:
-            deps.repo.create_hitl_approval(
+            await deps.repo.create_hitl_approval(
                 approval_id=approval_id,
                 run_id=state.run_id,
                 thread_id=state.thread_id,
@@ -491,7 +499,7 @@ def build_nodes(deps: GraphNodeDeps) -> dict[str, Any]:
             if apply_override is not None
             else deps.auto_apply_on_approve
         )
-        deps.repo.resolve_hitl_approval(
+        await deps.repo.resolve_hitl_approval(
             approval_id=approval_id,
             decision=decision,
             feedback=feedback,

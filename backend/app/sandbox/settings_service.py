@@ -87,7 +87,8 @@ class SandboxRuntimeConfig:
     preset: SandboxPresetId
     image: str
     custom_image: str
-    source: Literal["env", "saved"]
+    auto_build_deps_image: bool = False
+    source: Literal["env", "saved"] = "env"
 
 
 @dataclass(frozen=True)
@@ -196,6 +197,7 @@ class SandboxSettingsService:
             preset=preset,
             image=self._settings.sandbox_image,
             custom_image=custom_image,
+            auto_build_deps_image=self._settings.sandbox_auto_build_deps_image,
             source="env",
         )
         if not self._file_path.exists():
@@ -218,6 +220,7 @@ class SandboxSettingsService:
                 preset=preset_id,
                 image=image,
                 custom_image=custom if preset_id == "custom" else "",
+                auto_build_deps_image=bool(raw.get("auto_build_deps_image", base.auto_build_deps_image)),
                 source="saved",
             )
         except Exception:
@@ -231,6 +234,7 @@ class SandboxSettingsService:
                 "preset": cfg.preset,
                 "custom_image": cfg.custom_image,
                 "image": cfg.image,
+                "auto_build_deps_image": cfg.auto_build_deps_image,
             },
             ensure_ascii=False,
             indent=2,
@@ -291,6 +295,7 @@ class SandboxSettingsService:
             preset=self.config.preset,
             image=self.config.image,
             custom_image=self.config.custom_image,
+            auto_build_deps_image=self.config.auto_build_deps_image,
             docker_available=probe.available,
             docker_version=probe.version,
             docker_error=probe.error,
@@ -329,6 +334,7 @@ class SandboxSettingsService:
             preset=payload.preset,
             image=target_image,
             custom_image=custom_image,
+            auto_build_deps_image=payload.auto_build_deps_image,
             source="saved",
         )
         self._persist(new_cfg)

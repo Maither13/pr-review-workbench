@@ -12,6 +12,9 @@ class PRGraphState(BaseModel):
     thread_id: str
     repo_path: str
     pr_id: str
+    diff_spec: str = ""
+    github_pr_url: str = ""
+    test_command: str = ""
 
     diff_hash: str = ""
     raw_diff: str = ""
@@ -42,6 +45,8 @@ class PRGraphState(BaseModel):
     revise_count: int = 0
     patch_applied: bool = False
     applied_files: list[str] = Field(default_factory=list)
+    github_review_posted: bool = False
+    github_review_url: str | None = None
 
     final_status: str | None = None
     final_report: str = ""
