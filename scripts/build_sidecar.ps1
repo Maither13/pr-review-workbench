@@ -1,13 +1,12 @@
 <#
 .SYNOPSIS
-  Build the standalone FastAPI sidecar executable for Tauri v2 desktop packaging.
+  Build the PyInstaller --onedir FastAPI sidecar bundle for Tauri v2 desktop packaging.
 .EXAMPLE
   .\scripts\build_sidecar.ps1
-  .\scripts\build_sidecar.ps1 -PythonExe "C:\Path\To\python.exe"
+  .\scripts\build_sidecar.ps1 -PythonExe "C:\Path\To\python.exe" -ExtraPythonPath "C:\Path\To\pyinstaller_libs"
 #>
 param(
     [string]$PythonExe = "",
-    [string]$TargetTriple = "x86_64-pc-windows-msvc",
     [string]$ExtraPythonPath = ""
 )
 
@@ -15,8 +14,8 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $BackendDir = Join-Path $ProjectRoot "backend"
 $PylibsDir = Join-Path $BackendDir ".pylibs"
-$BinariesDir = Join-Path $ProjectRoot "frontend\src-tauri\binaries"
-$OutExe = Join-Path $BinariesDir "pr-review-backend-$TargetTriple.exe"
+$SidecarRoot = Join-Path $ProjectRoot "frontend\src-tauri\sidecar"
+$OutDir = Join-Path $SidecarRoot "pr-review-backend"
 
 if (-not $PythonExe) {
     $candidates = @(
@@ -68,12 +67,18 @@ try {
     Pop-Location
 }
 
-$BuiltExe = Join-Path $DistDir "pr-review-backend.exe"
+$BuiltDir = Join-Path $DistDir "pr-review-backend"
+$BuiltExe = Join-Path $BuiltDir "pr-review-backend.exe"
 if (-not (Test-Path $BuiltExe)) {
-    throw "Expected sidecar binary not found: $BuiltExe"
+    throw "Expected --onedir sidecar executable not found: $BuiltExe"
 }
 
-New-Item -ItemType Directory -Path $BinariesDir -Force | Out-Null
-Copy-Item -LiteralPath $BuiltExe -Destination $OutExe -Force
-$sizeMb = [Math]::Round((Get-Item $OutExe).Length / 1MB, 2)
-Write-Host "[build_sidecar] Ready: $OutExe ($sizeMb MB)"
+if (Test-Path $OutDir) {
+    Remove-Item -LiteralPath $OutDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $SidecarRoot -Force | Out-Null
+Copy-Item -LiteralPath $BuiltDir -Destination $OutDir -Recurse -Force
+
+$totalBytes = (Get-ChildItem -LiteralPath $OutDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
+$sizeMb = [Math]::Round($totalBytes / 1MB, 2)
+Write-Host "[build_sidecar] Ready (--onedir): $OutDir ($sizeMb MB total)"

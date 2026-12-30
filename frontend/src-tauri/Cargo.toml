@@ -1,6 +1,6 @@
 [package]
 name = "pr-review-workbench"
-version = "0.1.0"
+version = "0.3.0"
 description = "Multi-agent PR review and self-healing workbench"
 authors = ["Maither13"]
 edition = "2021"
@@ -14,3 +14,4 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

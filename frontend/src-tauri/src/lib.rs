@@ -1,22 +1,34 @@
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-const BACKEND_ADDR: &str = "127.0.0.1:8000";
+const DEFAULT_PORT: u16 = 8000;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct SidecarState(Mutex<Option<Child>>);
+struct ApiBaseState(Mutex<String>);
 
-/// Confirm that our own FastAPI backend (not an unrelated process on :8000) is serving /health.
-fn backend_already_listening() -> bool {
-    let addr: SocketAddr = match BACKEND_ADDR.parse() {
+#[tauri::command]
+fn get_api_base(state: tauri::State<'_, ApiBaseState>) -> String {
+    state
+        .0
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| format!("http://127.0.0.1:{}", DEFAULT_PORT))
+}
+
+/// Confirm that our own FastAPI backend (not an unrelated process) is serving /health on `port`.
+fn backend_already_listening(port: u16) -> bool {
+    let addr_str = format!("127.0.0.1:{}", port);
+    let addr: SocketAddr = match addr_str.parse() {
         Ok(a) => a,
         Err(_) => return false,
     };
@@ -29,7 +41,7 @@ fn backend_already_listening() -> bool {
 
     let req = format!(
         "GET /health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        BACKEND_ADDR
+        addr_str
     );
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
@@ -44,20 +56,49 @@ fn backend_already_listening() -> bool {
     resp.starts_with("HTTP/1.") && resp.contains("200") && resp.contains("sandbox_mode")
 }
 
-fn spawn_backend_sidecar() -> Option<Child> {
-    let current_exe = std::env::current_exe().ok()?;
-    let exe_dir = current_exe.parent()?;
-    #[cfg(windows)]
-    let sidecar_path = exe_dir.join("pr-review-backend.exe");
-    #[cfg(not(windows))]
-    let sidecar_path = exe_dir.join("pr-review-backend");
+/// Pick port 8000 if free; otherwise ask the OS for an ephemeral free loopback port.
+fn allocate_free_port() -> u16 {
+    if let Ok(listener) = TcpListener::bind(("127.0.0.1", DEFAULT_PORT)) {
+        drop(listener);
+        return DEFAULT_PORT;
+    }
+    TcpListener::bind(("127.0.0.1", 0))
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|addr| addr.port())
+        .unwrap_or(DEFAULT_PORT)
+}
 
-    if !sidecar_path.is_file() {
-        return None;
+fn resolve_sidecar_executable(app_handle: &AppHandle) -> Option<PathBuf> {
+    #[cfg(windows)]
+    const EXE_NAME: &str = "pr-review-backend.exe";
+    #[cfg(not(windows))]
+    const EXE_NAME: &str = "pr-review-backend";
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app_handle.path().resource_dir() {
+        candidates.push(res_dir.join("sidecar").join("pr-review-backend").join(EXE_NAME));
+        candidates.push(res_dir.join("pr-review-backend").join(EXE_NAME));
+    }
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(exe_dir) = current_exe.parent() {
+            candidates.push(exe_dir.join("sidecar").join("pr-review-backend").join(EXE_NAME));
+            candidates.push(exe_dir.join("pr-review-backend").join(EXE_NAME));
+            candidates.push(exe_dir.join(EXE_NAME));
+        }
     }
 
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn spawn_backend_sidecar(app_handle: &AppHandle, port: u16) -> Option<Child> {
+    let sidecar_path = resolve_sidecar_executable(app_handle)?;
     let mut cmd = Command::new(&sidecar_path);
-    cmd.env("PRWB_HOST", "127.0.0.1").env("PRWB_PORT", "8000");
+    cmd.env("PRWB_HOST", "127.0.0.1")
+        .env("PRWB_PORT", port.to_string());
+    if let Some(parent) = sidecar_path.parent() {
+        cmd.current_dir(parent);
+    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -67,7 +108,6 @@ fn spawn_backend_sidecar() -> Option<Child> {
 fn stop_sidecar(state: &SidecarState) {
     if let Ok(mut guard) = state.0.lock() {
         if let Some(mut child) = guard.take() {
-            // PyInstaller --onefile spawns a child Python interpreter; kill the full tree on Windows.
             #[cfg(windows)]
             {
                 let pid = child.id().to_string();
@@ -85,15 +125,25 @@ fn stop_sidecar(state: &SidecarState) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(SidecarState(Mutex::new(None)))
+        .manage(ApiBaseState(Mutex::new(format!(
+            "http://127.0.0.1:{}",
+            DEFAULT_PORT
+        ))))
+        .invoke_handler(tauri::generate_handler![get_api_base])
         .setup(|app| {
-            // Reuse an already-running dev backend; otherwise start our bundled sidecar silently.
-            if !backend_already_listening() {
-                if let Some(child) = spawn_backend_sidecar() {
-                    let state = app.state::<SidecarState>();
-                    if let Ok(mut guard) = state.0.lock() {
+            // Reuse an already-running dev backend on :8000; otherwise allocate a free port and launch --onedir sidecar.
+            if !backend_already_listening(DEFAULT_PORT) {
+                let port = allocate_free_port();
+                if let Some(child) = spawn_backend_sidecar(app.handle(), port) {
+                    let base = format!("http://127.0.0.1:{}", port);
+                    if let Ok(mut api_guard) = app.state::<ApiBaseState>().0.lock() {
+                        *api_guard = base;
+                    }
+                    if let Ok(mut guard) = app.state::<SidecarState>().0.lock() {
                         *guard = Some(child);
-                    };
+                    }
                 }
             }
             Ok(())

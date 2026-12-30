@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for bundling the PR Review Workbench FastAPI sidecar."""
+"""PyInstaller --onedir spec for bundling the PR Review Workbench FastAPI sidecar without %TEMP% unpacking."""
 
 from pathlib import Path
 
@@ -22,7 +22,8 @@ extra_pathex = [
 ]
 
 hiddenimports = (
-    collect_submodules("uvicorn")
+    collect_submodules("app")
+    + collect_submodules("uvicorn")
     + collect_submodules("fastapi")
     + collect_submodules("langgraph")
     + collect_submodules("aiosqlite")
@@ -53,13 +54,22 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="pr-review-backend",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     console=False,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="pr-review-backend",
 )

@@ -66,9 +66,11 @@ def _configure_runtime_env() -> Path | None:
     if meipass:
         bundled_demo = Path(meipass) / "evals" / "demo_repo"
         target_demo = app_root / "evals" / "demo_repo"
-        if bundled_demo.is_dir() and not target_demo.exists():
-            target_demo.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(bundled_demo, target_demo)
+        if bundled_demo.is_dir():
+            os.environ.setdefault("PRWB_DEMO_TEMPLATE_DIR", str(bundled_demo))
+            if not target_demo.exists():
+                target_demo.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(bundled_demo, target_demo)
 
     return data_dir / "sidecar.log"
 
